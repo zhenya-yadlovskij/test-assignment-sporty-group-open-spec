@@ -1,0 +1,1 @@
+ALTER TABLE events ADD COLUMN session_name TEXT NOT NULL DEFAULT 'Race';

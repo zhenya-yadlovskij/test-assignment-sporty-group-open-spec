@@ -221,3 +221,63 @@ Repository model and reasoning-effort settings belong in
 `.github/copilot/settings.local.json`. Use `/model` for session or repository
 model defaults and `/subagents` for per-subagent model and effort settings.
 There is no separate `.copilot/` repository configuration folder.
+
+# F1 betting service configuration
+
+The service requires `F1_QUOTES_SIGNING_SECRET` to be set to a secret of at
+least 32 bytes before startup. For example, provide a securely generated secret
+through the deployment's secret manager; do not use a committed or hard-coded
+fallback. The value is used to authenticate odds quotes returned by the event
+catalog.
+
+## Run the betting service locally
+
+The service requires Java 25, Maven 3.9 or later, and a running PostgreSQL
+database. Create a local database, then configure Spring Boot's datasource
+through its standard environment variables:
+
+```bash
+createdb f1_betting
+export SPRING_DATASOURCE_URL=jdbc:postgresql://localhost:5432/f1_betting
+export SPRING_DATASOURCE_USERNAME="$USER"
+export SPRING_DATASOURCE_PASSWORD=""
+```
+
+Flyway applies the database migrations automatically at startup. The initial
+migration provisions these demo users with EUR 100.00 each, using
+`ON CONFLICT DO NOTHING` so it never resets an existing balance:
+
+| Demo user ID | Initial balance |
+| --- | ---: |
+| `00000000-0000-4000-8000-000000000001` | EUR 100.00 |
+| `00000000-0000-4000-8000-000000000002` | EUR 100.00 |
+
+Configure two separate secrets before starting the application. Each must
+contain at least 32 bytes; generate secure values and supply them using your
+local secret manager or shell environment. Never commit real values:
+
+```bash
+export F1_QUOTES_SIGNING_SECRET="$(openssl rand -hex 32)"
+export F1_OUTCOME_CREDENTIAL="$(openssl rand -hex 32)"
+mvn spring-boot:run
+```
+
+`F1_QUOTES_SIGNING_SECRET` signs catalog odds quotes. The trusted caller must
+send the separately configured `F1_OUTCOME_CREDENTIAL` in the
+`X-Outcome-Credential` header when submitting an outcome.
+
+OpenF1 is configured by default to use `https://api.openf1.org/v1`, with a
+budget of 60 requests per minute and a three-second timeout. Override these
+settings with Spring Boot environment properties when needed:
+
+| Environment variable | Default |
+| --- | --- |
+| `F1_PROVIDER_OPENF1_BASE_URL` | `https://api.openf1.org/v1` |
+| `F1_PROVIDER_OPENF1_MAX_REQUESTS` | `60` |
+| `F1_PROVIDER_OPENF1_REQUEST_WINDOW` | `PT1M` |
+| `F1_PROVIDER_OPENF1_TIMEOUT` | `PT3S` |
+| `F1_PROVIDER_NAMESPACE` | `openf1` |
+
+The event catalog is available at `GET /api/events`; see
+[`openapi/openapi.yaml`](openapi/openapi.yaml) for request formats and the
+remaining endpoints.

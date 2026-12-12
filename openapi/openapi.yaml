@@ -1,0 +1,450 @@
+openapi: 3.0.3
+info:
+  title: F1 Betting Service API
+  version: 1.0.0
+  description: |
+    API for browsing historical Formula 1 events, placing gift-credit bets,
+    and recording trusted event outcomes.
+
+    All routes use the `/api` prefix and Strapi 5 REST-style `data` and `meta`
+    envelopes. Public event and bet identities are opaque string
+    `documentId` values; database identifiers are never exposed.
+
+    Monetary inputs are decimal EUR strings with at most two fractional
+    digits. Monetary outputs are decimal EUR strings with exactly two
+    fractional digits. Odds are integer multipliers.
+
+    An odds quote is an opaque service-issued token bound to one event,
+    driver, displayed odds value, and expiry. Quotes expire 15 minutes after
+    issuance. A valid quote locks the displayed odds for accepted bets.
+
+    Bet submissions require an `Idempotency-Key`, scoped to the supplied
+    `userId`. Replaying an identical accepted request returns its original
+    confirmation. Reusing the key with a different payload is rejected.
+
+    Outcome submissions require the deployment-configured service credential
+    in the `X-Outcome-Credential` header. This credential is for trusted
+    outcome submitters; it is not user authentication.
+  license:
+    name: MIT
+    url: https://opensource.org/license/mit/
+servers:
+  - url: /
+    description: Current service origin
+tags:
+  - name: Events
+    description: Historical event discovery and settlement
+  - name: Bets
+    description: Gift-credit wager placement
+paths:
+  /api/events:
+    get:
+      security: []
+      operationId: listEvents
+      tags: [Events]
+      summary: List historical events and driver markets
+      description: |
+        Filters combine with AND semantics. Session type and country
+        comparisons are case-insensitive exact matches. Results are ordered
+        by end time descending, then by stable service identity. Page numbers
+        are one-based; page size defaults to 10 and is bounded from 1 to 20.
+        Unsupported query parameters or filter operators are rejected.
+      parameters:
+        - name: filters[sessionType][$eqi]
+          in: query
+          description: Case-insensitive exact match for the session type.
+          required: false
+          schema:
+            type: string
+        - name: filters[year][$eq]
+          in: query
+          description: Exact match for the event year.
+          required: false
+          schema:
+            type: integer
+            minimum: 1950
+        - name: filters[country][$eqi]
+          in: query
+          description: Case-insensitive exact match for the country.
+          required: false
+          schema:
+            type: string
+        - name: pagination[page]
+          in: query
+          description: One-based page number.
+          required: false
+          schema:
+            type: integer
+            minimum: 1
+            default: 1
+        - name: pagination[pageSize]
+          in: query
+          description: Number of events per page, from 1 through 20.
+          required: false
+          schema:
+            type: integer
+            minimum: 1
+            maximum: 20
+            default: 10
+      responses:
+        '200':
+          description: A page of historical events.
+          headers:
+            Cache-Control:
+              description: Responses containing fresh odds must not be cached.
+              schema:
+                type: string
+                example: no-store
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [data, meta]
+                properties:
+                  data:
+                    type: array
+                    items:
+                      $ref: '#/components/schemas/Event'
+                  meta:
+                    type: object
+                    required: [pagination]
+                    properties:
+                      pagination:
+                        $ref: '#/components/schemas/Pagination'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '503':
+          $ref: '#/components/responses/DependencyError'
+  /api/bets:
+    post:
+      security: []
+      operationId: placeBet
+      tags: [Bets]
+      summary: Place one bet at quoted odds
+      description: |
+        Places a single-driver bet for a pre-registered user. The event is
+        addressed by its public catalog `documentId`. The accepted odds come
+        from the service-issued quote, never from a client-supplied odds value.
+      parameters:
+        - $ref: '#/components/parameters/IdempotencyKey'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [data]
+              properties:
+                data:
+                  type: object
+                  additionalProperties: false
+                  required:
+                    - userId
+                    - eventDocumentId
+                    - driverNumber
+                    - stakeEur
+                    - quoteToken
+                  properties:
+                    userId:
+                      type: string
+                      minLength: 1
+                      description: ID of a pre-registered user.
+                    eventDocumentId:
+                      type: string
+                      minLength: 1
+                      description: Public `documentId` returned by the event catalog.
+                    driverNumber:
+                      type: integer
+                      minimum: 1
+                    stakeEur:
+                      $ref: '#/components/schemas/EurAmount'
+                    quoteToken:
+                      type: string
+                      minLength: 1
+                      description: Unexpired quote token issued for this event and driver.
+      responses:
+        '201':
+          description: Bet accepted and stake debited.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [data, meta]
+                properties:
+                  data:
+                    $ref: '#/components/schemas/BetConfirmation'
+                  meta:
+                    type: object
+                    description: Empty metadata object.
+                    additionalProperties: false
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '422':
+          $ref: '#/components/responses/UnprocessableEntity'
+  /api/events/{documentId}/outcome:
+    put:
+      operationId: recordOutcome
+      tags: [Events]
+      summary: Record and settle a finished event
+      description: |
+        Records one authoritative winner for a finished, non-cancelled event
+        and settles its pending bets atomically. Repeating the same winner
+        returns the original settlement result; a different winner is
+        rejected. This operation is restricted to trusted callers.
+      security:
+        - OutcomeCredential: []
+      parameters:
+        - name: documentId
+          in: path
+          required: true
+          description: Public `documentId` returned by the event catalog.
+          schema:
+            type: string
+            minLength: 1
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [data]
+              properties:
+                data:
+                  type: object
+                  additionalProperties: false
+                  required: [winningDriverNumber]
+                  properties:
+                    winningDriverNumber:
+                      type: integer
+                      minimum: 1
+      responses:
+        '200':
+          description: Outcome recorded or identical settlement replayed.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [data, meta]
+                properties:
+                  data:
+                    $ref: '#/components/schemas/SettlementResult'
+                  meta:
+                    type: object
+                    description: Empty metadata object.
+                    additionalProperties: false
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+components:
+  securitySchemes:
+    OutcomeCredential:
+      type: apiKey
+      in: header
+      name: X-Outcome-Credential
+      description: Deployment-configured credential for trusted outcome submitters.
+  parameters:
+    IdempotencyKey:
+      name: Idempotency-Key
+      in: header
+      required: true
+      description: |
+        Client-generated request key scoped to `userId`. Identical retries
+        return the original confirmation; a different payload with the same
+        key is rejected.
+      schema:
+        type: string
+        minLength: 1
+        maxLength: 200
+  schemas:
+    EurAmount:
+      type: string
+      description: Positive EUR amount with at most two fractional digits.
+      pattern: '^(0\.(0[1-9]|[1-9][0-9])|[1-9][0-9]*(\.[0-9]{1,2})?)$'
+      example: '12.50'
+    EurAmountOutput:
+      type: string
+      description: EUR amount formatted with exactly two fractional digits.
+      pattern: '^(0|[1-9][0-9]*)\.[0-9]{2}$'
+      example: '87.50'
+    Event:
+      type: object
+      required:
+        - documentId
+        - sessionName
+        - sessionType
+        - year
+        - country
+        - startDate
+        - endDate
+        - bettingState
+        - driverMarket
+      properties:
+        documentId:
+          type: string
+          description: Stable opaque service identity for this event.
+        sessionName:
+          type: string
+        sessionType:
+          type: string
+        year:
+          type: integer
+        country:
+          type: string
+        startDate:
+          type: string
+          format: date-time
+        endDate:
+          type: string
+          format: date-time
+        bettingState:
+          type: string
+          enum: [OPEN, CLOSED, UNAVAILABLE]
+        driverMarket:
+          type: array
+          items:
+            $ref: '#/components/schemas/DriverMarketEntry'
+    DriverMarketEntry:
+      type: object
+      required: [driverNumber, fullName, odds]
+      properties:
+        driverNumber:
+          type: integer
+          minimum: 1
+        fullName:
+          type: string
+        odds:
+          type: integer
+          enum: [2, 3, 4]
+        quote:
+          description: Present only while betting is open for this market.
+          allOf:
+            - $ref: '#/components/schemas/OddsQuote'
+    OddsQuote:
+      type: object
+      required: [token, expiresAt]
+      properties:
+        token:
+          type: string
+          description: Opaque service-issued token bound to event, driver, and odds.
+        expiresAt:
+          type: string
+          format: date-time
+    Pagination:
+      type: object
+      required: [page, pageSize, pageCount, total]
+      properties:
+        page:
+          type: integer
+          minimum: 1
+        pageSize:
+          type: integer
+          minimum: 1
+          maximum: 20
+        pageCount:
+          type: integer
+          minimum: 0
+        total:
+          type: integer
+          minimum: 0
+    BetConfirmation:
+      type: object
+      required: [documentId, acceptedOdds, status, balanceEur]
+      properties:
+        documentId:
+          type: string
+          description: Public identity of the accepted bet.
+        acceptedOdds:
+          type: integer
+          enum: [2, 3, 4]
+        status:
+          type: string
+          enum: [PENDING]
+        balanceEur:
+          $ref: '#/components/schemas/EurAmountOutput'
+    SettlementResult:
+      type: object
+      required:
+        - eventDocumentId
+        - winningDriverNumber
+        - wonBets
+        - lostBets
+        - totalCreditedEur
+      properties:
+        eventDocumentId:
+          type: string
+        winningDriverNumber:
+          type: integer
+        wonBets:
+          type: integer
+          minimum: 0
+        lostBets:
+          type: integer
+          minimum: 0
+        totalCreditedEur:
+          $ref: '#/components/schemas/EurAmountOutput'
+    ErrorResponse:
+      type: object
+      required: [data, error]
+      properties:
+        data:
+          type: object
+          nullable: true
+        error:
+          type: object
+          required: [status, name, message, details]
+          properties:
+            status:
+              type: integer
+            name:
+              type: string
+            message:
+              type: string
+            details:
+              type: object
+              additionalProperties: true
+  responses:
+    BadRequest:
+      description: Invalid request shape, parameter, amount, or quote.
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/ErrorResponse'
+    Unauthorized:
+      description: Missing or invalid trusted outcome credential.
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/ErrorResponse'
+    NotFound:
+      description: User, event, or selected participant was not found.
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/ErrorResponse'
+    Conflict:
+      description: Request conflicts with event state or idempotency history.
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/ErrorResponse'
+    UnprocessableEntity:
+      description: Bet is not eligible, for example because funds are insufficient.
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/ErrorResponse'
+    DependencyError:
+      description: Required provider data is unavailable.
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/ErrorResponse'

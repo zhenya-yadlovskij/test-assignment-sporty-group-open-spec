@@ -10,6 +10,7 @@ out/
 .nuxt/
 .svelte-kit/
 coverage/
+/target/
 
 # Runtime and package-manager caches
 .cache/
