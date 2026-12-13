@@ -230,11 +230,94 @@ through the deployment's secret manager; do not use a committed or hard-coded
 fallback. The value is used to authenticate odds quotes returned by the event
 catalog.
 
-## Run the betting service locally
+## Run the betting service with Docker Compose
 
-The service requires Java 25, Maven 3.9 or later, and a running PostgreSQL
-database. Create a local database, then configure Spring Boot's datasource
-through its standard environment variables:
+Install and start Docker Engine with Docker Compose v2. No host Java, Maven,
+PostgreSQL, `.env` file, or manually generated credentials are needed.
+The first build needs network access to download container images and Maven
+dependencies.
+
+From the repository root, start the API and database:
+
+```bash
+docker compose up --build
+```
+
+The API is published on host loopback at
+[`http://127.0.0.1:18080`](http://127.0.0.1:18080). PostgreSQL is available only
+to the Compose network and has no published host port. Compose generates
+separate database, quote-signing, and outcome credentials in named volumes.
+They are retained, together with betting data, by routine shutdowns.
+
+In another terminal, wait until the API reports `healthy`:
+
+```bash
+docker compose ps
+```
+
+The API readiness check runs after PostgreSQL is healthy and Spring Boot has
+completed its startup migrations. It deliberately sends an unsupported query
+parameter and expects HTTP `400`; this checks that the API is serving requests
+without depending on OpenF1. To check it directly (requires `curl`), the
+following request should also return `400`:
+
+```bash
+curl -sS -o /dev/null -w '%{http_code}\n' \
+  'http://127.0.0.1:18080/api/events?healthcheck=1'
+```
+
+To check the live event catalog separately, request:
+
+```bash
+curl -i 'http://127.0.0.1:18080/api/events'
+```
+
+Catalog requests use live OpenF1 by default. If OpenF1 is unavailable, the API
+can still be healthy while this request returns the existing dependency error.
+
+The seeded demo users each start with EUR 100.00:
+
+| Demo user ID | Initial balance |
+| --- | ---: |
+| `00000000-0000-4000-8000-000000000001` | EUR 100.00 |
+| `00000000-0000-4000-8000-000000000002` | EUR 100.00 |
+
+Trusted local callers can explicitly retrieve the outcome credential with:
+
+```bash
+docker compose run --rm --entrypoint /bin/sh credential-init \
+  -c 'cat /run/credentials/outcome/F1_OUTCOME_CREDENTIAL'
+```
+
+Treat the output as a secret. It is not printed during normal startup.
+
+Stop the stack while preserving the database and credentials:
+
+```bash
+docker compose down
+```
+
+To deliberately discard all local bets, outcomes, balances, and generated
+credentials and start from scratch, remove the named volumes as well:
+
+```bash
+docker compose down --volumes
+```
+
+If host port `18080` is already in use, choose another loopback port:
+
+```bash
+export F1_API_PORT=18081
+docker compose up --build
+```
+
+The API will then be available at `http://127.0.0.1:18081`.
+
+## Run the betting service manually with Maven
+
+This existing path requires Java 25, Maven 3.9 or later, and a running
+PostgreSQL database. Create a local database, then configure Spring Boot's
+datasource through its standard environment variables:
 
 ```bash
 createdb f1_betting

@@ -1,0 +1,13 @@
+.git
+.gitignore
+.aws
+.env
+.env.*
+**/.env
+**/.env.*
+**/target
+target
+secrets
+**/secrets
+*.pem
+*.key

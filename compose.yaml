@@ -1,0 +1,72 @@
+services:
+  credential-init:
+    image: busybox:1.37.0
+    command: ["/bin/sh", "/opt/init-credentials.sh"]
+    volumes:
+      - database-password:/run/credentials/database
+      - quote-signing-secret:/run/credentials/quote
+      - outcome-credential:/run/credentials/outcome
+      - ./docker/init-credentials.sh:/opt/init-credentials.sh:ro
+
+  postgres:
+    image: postgres:17-alpine
+    environment:
+      POSTGRES_DB: f1_betting
+      POSTGRES_USER: f1_betting
+      POSTGRES_PASSWORD_FILE: /run/credentials/database/spring.datasource.password
+    volumes:
+      - postgres-data:/var/lib/postgresql/data
+      - database-password:/run/credentials/database:ro
+    depends_on:
+      credential-init:
+        condition: service_completed_successfully
+    healthcheck:
+      test: ["CMD", "pg_isready", "-U", "f1_betting", "-d", "f1_betting"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+      start_period: 5s
+
+  api:
+    image: f1-betting-service:local
+    build: .
+    ports:
+      - "127.0.0.1:${F1_API_PORT:-18080}:8080"
+    environment:
+      SPRING_CONFIG_IMPORT: >-
+        configtree:/run/credentials/database/,
+        configtree:/run/credentials/quote/,
+        configtree:/run/credentials/outcome/
+      SPRING_DATASOURCE_URL: jdbc:postgresql://postgres:5432/f1_betting
+      SPRING_DATASOURCE_USERNAME: f1_betting
+      F1_PROVIDER_OPENF1_BASE_URL: ${F1_PROVIDER_OPENF1_BASE_URL:-https://api.openf1.org/v1}
+      F1_PROVIDER_NAMESPACE: ${F1_PROVIDER_NAMESPACE:-openf1}
+    volumes:
+      - database-password:/run/credentials/database:ro
+      - quote-signing-secret:/run/credentials/quote:ro
+      - outcome-credential:/run/credentials/outcome:ro
+    depends_on:
+      credential-init:
+        condition: service_completed_successfully
+      postgres:
+        condition: service_healthy
+    healthcheck:
+      test:
+        - CMD
+        - bash
+        - -ec
+        - >-
+          exec 3<>/dev/tcp/127.0.0.1/8080;
+          printf 'GET /api/events?healthcheck=1 HTTP/1.0\r\nHost: localhost\r\nConnection: close\r\n\r\n' >&3;
+          IFS=' ' read -r protocol status rest <&3;
+          test "$$status" = "400"
+      interval: 10s
+      timeout: 5s
+      retries: 5
+      start_period: 30s
+
+volumes:
+  postgres-data:
+  database-password:
+  quote-signing-secret:
+  outcome-credential:

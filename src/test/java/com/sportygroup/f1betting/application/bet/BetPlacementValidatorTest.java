@@ -2,15 +2,22 @@ package com.sportygroup.f1betting.application.bet;
 
 import com.sportygroup.f1betting.application.catalog.OddsQuoteSigner;
 import org.junit.jupiter.api.Test;
+import org.springframework.context.annotation.AnnotationConfigApplicationContext;
+import org.springframework.context.annotation.Bean;
+import org.springframework.context.annotation.Configuration;
+import org.springframework.core.env.MapPropertySource;
 
 import java.time.Clock;
 import java.time.Instant;
 import java.time.ZoneOffset;
+import java.util.Map;
 import java.util.Optional;
 import java.util.UUID;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.mockito.Mockito.mock;
 
 class BetPlacementValidatorTest {
     private static final String SECRET = "test-secret-that-is-at-least-thirty-two-bytes-long";
@@ -65,6 +72,32 @@ class BetPlacementValidatorTest {
     };
     private final BetPlacementValidator validator = new BetPlacementValidator(
             repository, signer, Clock.fixed(NOW, ZoneOffset.UTC));
+
+    @Test
+    void springCreatesValidatorUsingInjectedDependencies() {
+        var context = new AnnotationConfigApplicationContext();
+        context.getEnvironment().getPropertySources().addFirst(new MapPropertySource(
+                "test-properties", Map.of("F1_QUOTES_SIGNING_SECRET", SECRET)));
+        context.register(BetPlacementValidator.class, ValidatorDependencies.class);
+
+        context.refresh();
+
+        assertNotNull(context.getBean(BetPlacementValidator.class));
+        context.close();
+    }
+
+    @Configuration
+    static class ValidatorDependencies {
+        @Bean
+        BetPlacementRepository repository() {
+            return mock(BetPlacementRepository.class);
+        }
+
+        @Bean
+        Clock clock() {
+            return Clock.systemUTC();
+        }
+    }
 
     @Test
     void acceptsValidBetInputsAndReturnsCentsAndAuthenticatedOdds() {

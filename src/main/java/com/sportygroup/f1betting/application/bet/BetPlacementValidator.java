@@ -2,6 +2,7 @@ package com.sportygroup.f1betting.application.bet;
 
 import com.sportygroup.f1betting.application.catalog.OddsQuoteSigner;
 import com.sportygroup.f1betting.domain.EurAmount;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.stereotype.Service;
 
@@ -13,6 +14,7 @@ public class BetPlacementValidator {
     private final OddsQuoteSigner quoteSigner;
     private final Clock clock;
 
+    @Autowired
     public BetPlacementValidator(
             BetPlacementRepository repository,
             Clock clock,
