@@ -1,7 +1,7 @@
 package com.sportygroup.f1betting.repository.outcome;
 
-import com.sportygroup.f1betting.service.bet.BetResourceNotFoundException;
-import com.sportygroup.f1betting.service.outcome.OutcomeRepository;
+import com.sportygroup.f1betting.exceptions.bet.BetResourceNotFoundException;
+import com.sportygroup.f1betting.repository.outcome.OutcomeRepository;
 import com.sportygroup.f1betting.service.outcome.OutcomeResult;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.stereotype.Repository;
@@ -14,14 +14,18 @@ import java.util.HashMap;
 import java.util.Map;
 import java.util.UUID;
 
+/** JDBC implementation of event outcome recording and settlement. */
 @Repository
 public class JdbcOutcomeRepository implements OutcomeRepository {
+    /** Executes outcome and settlement queries. */
     private final JdbcTemplate jdbc;
 
+    /** Creates the repository for the supplied data source. */
     public JdbcOutcomeRepository(DataSource dataSource) {
         this.jdbc = new JdbcTemplate(dataSource);
     }
 
+    /** Locks and reads the event state needed for settlement. */
     @Override
     public LockedEvent lockEvent(UUID eventDocumentId) {
         return jdbc.query("""
@@ -36,6 +40,7 @@ public class JdbcOutcomeRepository implements OutcomeRepository {
         }, eventDocumentId);
     }
 
+    /** Loads a previously recorded outcome and its settlement totals. */
     @Override
     public OutcomeResult findOutcome(UUID eventId) {
         return jdbc.query("""
@@ -52,6 +57,7 @@ public class JdbcOutcomeRepository implements OutcomeRepository {
                 eventId);
     }
 
+    /** Checks whether the proposed winner belongs to the stored roster. */
     @Override
     public boolean participantExists(UUID eventId, int driverNumber) {
         return Boolean.TRUE.equals(jdbc.queryForObject("""
@@ -60,6 +66,7 @@ public class JdbcOutcomeRepository implements OutcomeRepository {
                 """, Boolean.class, eventId, driverNumber));
     }
 
+    /** Inserts a new outcome with zero initial settlement totals. */
     @Override
     public OutcomeResult insertOutcome(UUID eventId, UUID eventDocumentId, int winningDriverNumber) {
         jdbc.update("""
@@ -70,6 +77,7 @@ public class JdbcOutcomeRepository implements OutcomeRepository {
         return new OutcomeResult(eventDocumentId, winningDriverNumber, 0, 0, 0);
     }
 
+    /** Settles pending bets, credits winners and updates outcome totals. */
     @Override
     public OutcomeResult settlePendingBets(UUID eventId, int winningDriverNumber) {
         var pending = jdbc.query("""
@@ -131,5 +139,12 @@ public class JdbcOutcomeRepository implements OutcomeRepository {
                 eventId);
     }
 
+    /**
+     * Pending bet fields required to calculate settlement.
+     * @param userId user whose balance may be credited
+     * @param driverNumber selected driver
+     * @param stakeCents stake in EUR cents
+     * @param acceptedOdds odds accepted at placement
+     */
     private record PendingBet(UUID userId, int driverNumber, long stakeCents, int acceptedOdds) {}
 }

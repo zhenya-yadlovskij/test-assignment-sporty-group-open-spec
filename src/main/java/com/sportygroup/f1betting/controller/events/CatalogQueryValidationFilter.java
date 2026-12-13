@@ -1,8 +1,9 @@
 package com.sportygroup.f1betting.controller.events;
 
 import com.fasterxml.jackson.databind.ObjectMapper;
-import com.sportygroup.f1betting.http.generated.model.ErrorResponse;
-import com.sportygroup.f1betting.http.generated.model.ErrorResponseError;
+import com.sportygroup.f1betting.dto.generated.ErrorResponse;
+import com.sportygroup.f1betting.dto.generated.ErrorResponseError;
+import com.sportygroup.f1betting.utils.validator.CatalogQueryParameters;
 import jakarta.servlet.FilterChain;
 import jakarta.servlet.ServletException;
 import jakarta.servlet.http.HttpServletRequest;
@@ -15,21 +16,16 @@ import org.springframework.web.filter.OncePerRequestFilter;
 
 import java.io.IOException;
 import java.util.Map;
-import java.util.Set;
 
+/** Rejects unsupported or repeated query parameters on catalog requests. */
 @Component
 @Order(Ordered.HIGHEST_PRECEDENCE)
 @RequiredArgsConstructor
 public class CatalogQueryValidationFilter extends OncePerRequestFilter {
-    private static final Set<String> ALLOWED_PARAMETERS = Set.of(
-            "filters[sessionType][$eqi]",
-            "filters[year][$eq]",
-            "filters[country][$eqi]",
-            "pagination[page]",
-            "pagination[pageSize]");
-
+    /** Serializes validation errors in the generated API envelope. */
     private final ObjectMapper objectMapper;
 
+    /** Checks catalog parameter names and multiplicity before dispatching the request. */
     @Override
     protected void doFilterInternal(
             HttpServletRequest request, HttpServletResponse response, FilterChain filterChain)
@@ -42,11 +38,7 @@ public class CatalogQueryValidationFilter extends OncePerRequestFilter {
         var names = request.getParameterNames();
         while (names.hasMoreElements()) {
             String name = names.nextElement();
-            if (!ALLOWED_PARAMETERS.contains(name)) {
-                writeError(response, name);
-                return;
-            }
-            if (request.getParameterValues(name).length != 1) {
+            if (!CatalogQueryParameters.isAllowed(name, request.getParameterValues(name).length)) {
                 writeError(response, name);
                 return;
             }
@@ -54,11 +46,13 @@ public class CatalogQueryValidationFilter extends OncePerRequestFilter {
         filterChain.doFilter(request, response);
     }
 
+    /** Identifies GET requests for the catalog endpoint under the current context path. */
     private static boolean isCatalogRequest(HttpServletRequest request) {
         return "GET".equals(request.getMethod())
                 && (request.getContextPath() + "/api/events").equals(request.getRequestURI());
     }
 
+    /** Writes a JSON HTTP 400 response naming the offending query parameter. */
     private void writeError(HttpServletResponse response, String parameter) throws IOException {
         var error = new ErrorResponseError(400, "ValidationError",
                 "Unsupported or repeated query parameter: " + parameter,

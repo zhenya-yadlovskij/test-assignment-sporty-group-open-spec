@@ -3,10 +3,11 @@ package com.sportygroup.f1betting.controller.bet;
 import com.sportygroup.f1betting.service.bet.BetPlacementRequest;
 import com.sportygroup.f1betting.service.bet.BetPlacementService;
 import com.sportygroup.f1betting.domain.EurAmount;
-import com.sportygroup.f1betting.http.generated.api.BetsApi;
-import com.sportygroup.f1betting.http.generated.model.BetConfirmation;
-import com.sportygroup.f1betting.http.generated.model.PlaceBet201Response;
-import com.sportygroup.f1betting.http.generated.model.PlaceBetRequest;
+import com.sportygroup.f1betting.controller.api.BetsApi;
+import com.sportygroup.f1betting.dto.generated.BetConfirmation;
+import com.sportygroup.f1betting.dto.generated.PlaceBet201Response;
+import com.sportygroup.f1betting.dto.generated.PlaceBetRequest;
+import com.sportygroup.f1betting.utils.validator.RequestEnvelopeRules;
 import lombok.RequiredArgsConstructor;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.ResponseEntity;
@@ -15,18 +16,19 @@ import org.springframework.web.bind.annotation.RestController;
 import java.util.Map;
 import java.util.UUID;
 
+/** Adapts the generated bet placement API to the placement service. */
 @RestController
 @RequiredArgsConstructor
 public class BetsController implements BetsApi {
+    /** Places validated requests and returns confirmations. */
     private final BetPlacementService bets;
 
+    /** Converts a request envelope to a placement and returns its created confirmation. */
     @Override
     public ResponseEntity<PlaceBet201Response> placeBet(
             String idempotencyKey, PlaceBetRequest placeBetRequest) {
-        if (placeBetRequest == null || placeBetRequest.getData() == null) {
-            throw new IllegalArgumentException("Bet request data is required");
-        }
-        var data = placeBetRequest.getData();
+        var data = RequestEnvelopeRules.requireBetData(
+                placeBetRequest == null ? null : placeBetRequest.getData());
         var request = new BetPlacementRequest(
                 UUID.fromString(data.getUserId()),
                 UUID.fromString(data.getEventDocumentId()),

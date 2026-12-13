@@ -12,11 +12,14 @@ import java.sql.DriverManager;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 
+/** Verifies PostgreSQL migration seeds and database integrity constraints. */
 @Testcontainers
 class DatabaseMigrationTest {
+    /** PostgreSQL instance migrated for the test class. */
     @Container
     private static final PostgreSQLContainer<?> POSTGRES = new PostgreSQLContainer<>("postgres:17-alpine");
 
+    /** Migrates a fresh database before exercising its schema. */
     @BeforeAll
     static void migrateEmptyDatabase() {
         Flyway.configure()
@@ -25,6 +28,7 @@ class DatabaseMigrationTest {
                 .migrate();
     }
 
+    /** Demo users are seeded with one hundred euros each. */
     @Test
     void seedsDemoUsersWithOneHundredEuros() throws Exception {
         try (var connection = DriverManager.getConnection(
@@ -36,6 +40,7 @@ class DatabaseMigrationTest {
         }
     }
 
+    /** The schema rejects negative user balances. */
     @Test
     void rejectsNegativeBalances() throws Exception {
         try (var connection = DriverManager.getConnection(
@@ -47,6 +52,7 @@ class DatabaseMigrationTest {
         }
     }
 
+    /** The schema rejects accepted odds outside the supported range. */
     @Test
     void rejectsBetOddsOutsideTheSupportedRange() throws Exception {
         try (var connection = DriverManager.getConnection(
@@ -64,6 +70,7 @@ class DatabaseMigrationTest {
         }
     }
 
+    /** Provider namespace and session key uniquely identify an event. */
     @Test
     void rejectsDuplicateProviderSessionIdentity() throws Exception {
         try (var connection = DriverManager.getConnection(
@@ -76,6 +83,7 @@ class DatabaseMigrationTest {
         }
     }
 
+    /** Inserts a fixture event with the supplied provider session key. */
     private static String insertEvent(java.sql.Statement statement, String sessionKey) throws Exception {
         try (var results = statement.executeQuery(
                 "INSERT INTO events (provider_namespace, provider_session_key, session_type, season_year, country) "
@@ -86,6 +94,7 @@ class DatabaseMigrationTest {
         }
     }
 
+    /** Counts seeded user rows returned by the query. */
     private static int countSeededRows(java.sql.ResultSet results) throws Exception {
         var expectedIds = java.util.List.of(
                 "00000000-0000-4000-8000-000000000001",

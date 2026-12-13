@@ -12,7 +12,7 @@ The proposal and `java-layered-architecture` delta require reorganizing these re
 - Protect substitutability and dependency boundaries with automated checks.
 
 **Non-Goals:**
-- Change public HTTP contracts, database schema, deployment topology, or business rules.
+- Change public HTTP contracts beyond the approved correction of the event-filter year minimum from 1950 to 1, database schema, deployment topology, or business rules.
 - Replace authorization or race-sensitive transactional checks with pre-transaction validation.
 - Introduce configuration YAML without a demonstrated need or commit secrets.
 
@@ -43,6 +43,8 @@ Generate endpoint interfaces in `controller.api` and models in `dto.generated` u
 ### Validation and error compatibility
 
 Express applicable shape and stateful rules as Jakarta constraints; keep custom annotations and `ConstraintValidator` implementations in `utils.validator`. Invoke validation explicitly at the existing boundary and phase where needed, using ordered groups or orchestration rather than relying on unspecified constraint evaluation order. Translate violations to existing error statuses and payloads. Keep unsupported and repeated query parameter checks at the HTTP boundary while locating their reusable rule in the validator package.
+
+The user accepted narrow exceptions for validation intrinsic to domain value conversion and external-provider parsing. Keep these checks with their value-producing operations to preserve domain independence and avoid duplicate parsing. Authentication and signed-token verification remain security operations rather than reusable input validators.
 
 Keep authorization ahead of any sensitive lookup, and keep transaction- and lock-dependent invariants inside their existing transaction. In particular preserve idempotent replay before quote validation and the balance check under lock. Alternative: validate every rule eagerly at the controller; rejected because it can change replay behavior, errors, security ordering, and concurrency semantics.
 

@@ -1,9 +1,9 @@
 package com.sportygroup.f1betting.repository.bet;
 
-import com.sportygroup.f1betting.service.bet.BetPlacementRepository;
-import com.sportygroup.f1betting.service.bet.BetPlacementConflictException;
-import com.sportygroup.f1betting.service.bet.BetResourceNotFoundException;
-import com.sportygroup.f1betting.service.bet.InsufficientFundsException;
+import com.sportygroup.f1betting.repository.bet.BetPlacementRepository;
+import com.sportygroup.f1betting.exceptions.bet.BetPlacementConflictException;
+import com.sportygroup.f1betting.exceptions.bet.BetResourceNotFoundException;
+import com.sportygroup.f1betting.exceptions.bet.InsufficientFundsException;
 import com.sportygroup.f1betting.service.bet.ValidatedBet;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.stereotype.Repository;
@@ -12,14 +12,18 @@ import javax.sql.DataSource;
 import java.util.Optional;
 import java.util.UUID;
 
+/** JDBC implementation of bet placement persistence and row locking. */
 @Repository
 public class JdbcBetPlacementRepository implements BetPlacementRepository {
+    /** Executes placement queries against the configured data source. */
     private final JdbcTemplate jdbc;
 
+    /** Creates the repository for the supplied data source. */
     public JdbcBetPlacementRepository(DataSource dataSource) {
         this.jdbc = new JdbcTemplate(dataSource);
     }
 
+    /** Checks for the user's balance row. */
     @Override
     public boolean userExists(UUID userId) {
         return Boolean.TRUE.equals(jdbc.queryForObject(
@@ -27,6 +31,7 @@ public class JdbcBetPlacementRepository implements BetPlacementRepository {
                 Boolean.class, userId));
     }
 
+    /** Resolves the internal event identifier from its public document identifier. */
     @Override
     public Optional<UUID> eventId(UUID eventDocumentId) {
         return jdbc.query("SELECT id FROM events WHERE document_id = ?",
@@ -34,6 +39,7 @@ public class JdbcBetPlacementRepository implements BetPlacementRepository {
                 .stream().findFirst();
     }
 
+    /** Checks whether the driver is in the event's persisted roster. */
     @Override
     public boolean participantExists(UUID eventId, int driverNumber) {
         return Boolean.TRUE.equals(jdbc.queryForObject("""
@@ -44,6 +50,7 @@ public class JdbcBetPlacementRepository implements BetPlacementRepository {
                 """, Boolean.class, eventId, driverNumber));
     }
 
+    /** Locks the event row or rejects an unknown public identifier. */
     @Override
     public UUID lockEvent(UUID eventDocumentId) {
         return jdbc.query("""
@@ -53,6 +60,7 @@ public class JdbcBetPlacementRepository implements BetPlacementRepository {
                 .orElseThrow(() -> new BetResourceNotFoundException("Unknown event"));
     }
 
+    /** Rejects a cancelled event or an event with an outcome. */
     @Override
     public void assertEventOpen(UUID eventId) {
         Boolean cancelled = jdbc.queryForObject(
@@ -66,6 +74,7 @@ public class JdbcBetPlacementRepository implements BetPlacementRepository {
         }
     }
 
+    /** Loads the previous bet for the user's idempotency key, if any. */
     @Override
     public StoredBet findByIdempotencyKey(UUID userId, String idempotencyKey) {
         return jdbc.query("""
@@ -86,6 +95,7 @@ public class JdbcBetPlacementRepository implements BetPlacementRepository {
                 userId, idempotencyKey);
     }
 
+    /** Locks and reads the user's balance, rejecting an unknown user. */
     @Override
     public long lockBalance(UUID userId) {
         return jdbc.query("""
@@ -98,6 +108,7 @@ public class JdbcBetPlacementRepository implements BetPlacementRepository {
         }, userId);
     }
 
+    /** Inserts the validated placement and returns its generated document identifier. */
     @Override
     public UUID insertBet(ValidatedBet bet, String idempotencyKey, long balanceAfterCents) {
         return jdbc.queryForObject("""
@@ -109,6 +120,7 @@ public class JdbcBetPlacementRepository implements BetPlacementRepository {
                 bet.odds(), idempotencyKey, bet.quoteToken(), balanceAfterCents);
     }
 
+    /** Debits the stake if sufficient balance remains, otherwise reports insufficient funds. */
     @Override
     public void debit(UUID userId, long stakeCents) {
         int rows = jdbc.update("""

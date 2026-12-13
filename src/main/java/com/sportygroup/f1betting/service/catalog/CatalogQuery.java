@@ -1,24 +1,31 @@
 package com.sportygroup.f1betting.service.catalog;
 
-public record CatalogQuery(String sessionType, Integer year, String country, int page, int pageSize) {
+import jakarta.validation.constraints.Min;
+import jakarta.validation.constraints.Max;
+import com.sportygroup.f1betting.utils.validator.CatalogQueryRules;
+
+/**
+ * Filters and pagination settings for discovering available sessions.
+ * @param sessionType optional session category filter
+ * @param year optional season year filter
+ * @param country optional country filter
+ * @param page one-based page number
+ * @param pageSize maximum number of events per page
+ */
+public record CatalogQuery(String sessionType, @Min(1) Integer year, String country, @Min(1) int page, @Min(1) @Max(20) int pageSize) {
+    /** Applies request defaults for omitted page and page size. */
     public static CatalogQuery fromRequest(
             String sessionType, Integer year, String country, Integer page, Integer pageSize) {
         return new CatalogQuery(sessionType, year, country, page == null ? 1 : page,
                 pageSize == null ? 10 : pageSize);
     }
 
+    /** Rejects invalid page, page-size and year values. */
     public CatalogQuery {
-        if (page < 1) {
-            throw new IllegalArgumentException("page must be at least 1");
-        }
-        if (pageSize < 1 || pageSize > 20) {
-            throw new IllegalArgumentException("pageSize must be between 1 and 20");
-        }
-        if (year != null && year < 1) {
-            throw new IllegalArgumentException("year must be positive");
-        }
+        CatalogQueryRules.validate(page, pageSize, year);
     }
 
+    /** Creates an unfiltered query for the first page of ten sessions. */
     public static CatalogQuery defaults() {
         return new CatalogQuery(null, null, null, 1, 10);
     }

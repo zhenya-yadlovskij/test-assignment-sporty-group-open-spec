@@ -1,50 +1,23 @@
 package com.sportygroup.f1betting.service.outcome;
 
-import com.sportygroup.f1betting.service.bet.BetResourceNotFoundException;
-import org.springframework.stereotype.Service;
-import org.springframework.transaction.PlatformTransactionManager;
-import org.springframework.transaction.support.TransactionTemplate;
+import com.sportygroup.f1betting.exceptions.outcome.OutcomeConflictException;
 
-import java.time.Clock;
 import java.util.UUID;
+import com.sportygroup.f1betting.exceptions.bet.BetResourceNotFoundException;
+import jakarta.validation.constraints.NotNull;
+import jakarta.validation.constraints.Positive;
 
-@Service
-public class OutcomeService {
-    private final OutcomeRepository repository;
-    private final Clock clock;
-    private final TransactionTemplate transaction;
-
-    public OutcomeService(
-            OutcomeRepository repository, Clock clock, PlatformTransactionManager transactionManager) {
-        this.repository = repository;
-        this.clock = clock;
-        this.transaction = new TransactionTemplate(transactionManager);
-    }
-
-    public OutcomeResult record(UUID eventDocumentId, int winningDriverNumber) {
-        if (eventDocumentId == null || winningDriverNumber <= 0) {
-            throw new IllegalArgumentException("Invalid outcome request");
-        }
-        return transaction.execute(status -> {
-            var event = repository.lockEvent(eventDocumentId);
-            var existing = repository.findOutcome(event.eventId());
-            if (existing != null) {
-                if (existing.winningDriverNumber() == winningDriverNumber) {
-                    return existing;
-                }
-                throw new OutcomeConflictException("A different outcome is already recorded");
-            }
-            if (event.cancelled()) {
-                throw new OutcomeConflictException("Cancelled events cannot be settled");
-            }
-            if (event.endsAt() == null || event.endsAt().isAfter(clock.instant())) {
-                throw new OutcomeConflictException("Event has not finished");
-            }
-            if (!repository.participantExists(event.eventId(), winningDriverNumber)) {
-                throw new BetResourceNotFoundException("Winning driver is not registered for event");
-            }
-            repository.insertOutcome(event.eventId(), eventDocumentId, winningDriverNumber);
-            return repository.settlePendingBets(event.eventId(), winningDriverNumber);
-        });
-    }
+/** Records outcomes and settles pending bets. */
+public interface OutcomeService {
+    /**
+     * Records the winner for an event and returns its settlement; an identical
+     * retry returns the existing result. The event ID must be non-null and the
+     * driver number positive. Recording and settlement must be atomic, using a
+     * transaction that rolls back all writes on failure.
+     *
+     * @throws IllegalArgumentException if the ID or driver number is invalid
+     * @throws OutcomeConflictException if the event cannot be settled or has a different outcome
+     * @throws BetResourceNotFoundException if the event or participant does not exist
+     */
+    OutcomeResult record(@NotNull UUID eventDocumentId, @Positive int winningDriverNumber);
 }

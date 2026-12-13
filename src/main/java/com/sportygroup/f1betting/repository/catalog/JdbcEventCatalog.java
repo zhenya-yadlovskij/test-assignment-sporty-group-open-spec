@@ -1,7 +1,7 @@
 package com.sportygroup.f1betting.repository.catalog;
 
 import com.sportygroup.f1betting.service.catalog.CatalogQuery;
-import com.sportygroup.f1betting.service.catalog.EventCatalog;
+import com.sportygroup.f1betting.repository.catalog.EventCatalog;
 import com.sportygroup.f1betting.service.provider.ProviderParticipant;
 import com.sportygroup.f1betting.service.provider.ProviderSession;
 import org.springframework.jdbc.core.JdbcTemplate;
@@ -16,16 +16,21 @@ import java.util.List;
 import java.util.Optional;
 import java.util.UUID;
 
+/** JDBC storage for discovered sessions and their participant rosters. */
 @Repository
 public class JdbcEventCatalog implements EventCatalog {
+    /** Executes catalog and roster queries. */
     private final JdbcTemplate jdbc;
+    /** Serializes roster insertion with an event row lock. */
     private final TransactionTemplate transactions;
 
+    /** Creates catalog access and roster transactions for the data source. */
     public JdbcEventCatalog(DataSource dataSource) {
         this.jdbc = new JdbcTemplate(dataSource);
         this.transactions = new TransactionTemplate(new DataSourceTransactionManager(dataSource));
     }
 
+    /** Inserts or refreshes the session identified by its provider namespace and key. */
     @Override
     public void discover(String providerNamespace, ProviderSession session) {
         jdbc.update("""
@@ -45,6 +50,7 @@ public class JdbcEventCatalog implements EventCatalog {
                 session.cancelled());
     }
 
+    /** Reads a filtered page of noncancelled sessions ended by the supplied instant. */
     @Override
     public CatalogSelection select(CatalogQuery query, java.time.Instant asOf) {
         var predicates = new StringBuilder(" WHERE e.cancelled = FALSE AND e.ends_at <= ?");
@@ -81,6 +87,7 @@ public class JdbcEventCatalog implements EventCatalog {
         return new CatalogSelection(rows, total);
     }
 
+    /** Reads the stored roster ordered by driver number, if present. */
     @Override
     public Optional<List<ProviderParticipant>> findRoster(UUID eventId) {
         var rows = jdbc.query("""
@@ -91,6 +98,7 @@ public class JdbcEventCatalog implements EventCatalog {
         return rows.isEmpty() ? Optional.empty() : Optional.of(rows);
     }
 
+    /** Stores a nonempty roster under an event lock unless one already exists. */
     @Override
     public List<ProviderParticipant> persistRosterIfAbsent(
             UUID eventId, List<ProviderParticipant> participants) {
@@ -105,6 +113,7 @@ public class JdbcEventCatalog implements EventCatalog {
             }
             jdbc.batchUpdate("INSERT INTO event_participants (event_id, driver_number, full_name) VALUES (?, ?, ?)",
                     new BatchPreparedStatementSetter() {
+                        /** Binds one participant and the event identifier to an insert. */
                         @Override
                         public void setValues(java.sql.PreparedStatement ps, int index) throws java.sql.SQLException {
                             var participant = participants.get(index);
@@ -113,6 +122,7 @@ public class JdbcEventCatalog implements EventCatalog {
                             ps.setString(3, participant.fullName());
                         }
 
+                        /** Returns the number of participants to insert. */
                         @Override
                         public int getBatchSize() {
                             return participants.size();
@@ -122,16 +132,19 @@ public class JdbcEventCatalog implements EventCatalog {
         });
     }
 
+    /** Checks for an outcome row for the event. */
     @Override
     public boolean hasOutcome(UUID eventId) {
         return Boolean.TRUE.equals(jdbc.queryForObject(
                 "SELECT EXISTS (SELECT 1 FROM outcomes WHERE event_id = ?)", Boolean.class, eventId));
     }
 
+    /** Converts an instant to a SQL timestamp, preserving null. */
     private static Timestamp timestamp(java.time.Instant instant) {
         return instant == null ? null : Timestamp.from(instant);
     }
 
+    /** Converts a SQL timestamp to an instant, preserving null. */
     private static java.time.Instant instant(Timestamp timestamp) {
         return timestamp == null ? null : timestamp.toInstant();
     }

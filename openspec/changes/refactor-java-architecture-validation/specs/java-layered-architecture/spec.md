@@ -1,7 +1,7 @@
 ## ADDED Requirements
 
 ### Requirement: Jakarta validation placement and behavior
-The application SHALL use Jakarta Validation constraints for applicable input and stateful validation. Handwritten custom constraints, validators, and validation rules SHALL reside under `com.sportygroup.f1betting.utils.validator`. Authorization and checks that must be atomic SHALL remain at their appropriate boundaries. The application SHALL preserve existing validation order, HTTP statuses and error payloads.
+The application SHALL use Jakarta Validation for applicable input and stateful validation. Custom constraints, validators, and reusable rules SHALL reside under `utils.validator`. Intrinsic domain conversion and provider parsing checks SHALL remain with those operations when separation would duplicate parsing or weaken domain independence. Authorization and atomic checks SHALL remain at their appropriate boundaries. Existing validation order and HTTP errors SHALL be preserved.
 
 #### Scenario: An invalid request is submitted
 - **GIVEN** a request violates an existing input rule

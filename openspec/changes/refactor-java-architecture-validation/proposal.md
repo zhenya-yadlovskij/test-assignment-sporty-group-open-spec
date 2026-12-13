@@ -4,7 +4,7 @@ The Java application's current package structure and dependency rules make valid
 
 ## What Changes
 
-- Place custom validation rules and validators under `utils.validator`, and application-defined exceptions under `exceptions`. Use Jakarta Validation constraints for applicable input and stateful validation without moving authorization or replacing transactionally necessary checks.
+- Place reusable custom validation rules and validators under `utils.validator`, and application-defined exceptions under `exceptions`. Use Jakarta Validation constraints for applicable input and stateful validation without moving authorization or replacing transactionally necessary checks. Validation intrinsic to domain value conversion or external-provider parsing may remain with those operations to avoid duplicate parsing and preserve domain independence.
 - Place repository interfaces and implementations under `repository`, and service interfaces and implementations under `service`. Update the existing service-owned repository contract convention and architecture checks to permit dependencies on repository interfaces, but not concrete persistence implementations. Preserve provider isolation and domain independence.
 - Define interface contracts and verify that implementations preserve their preconditions, postconditions, error behavior, and relevant transactional guarantees. Use Lombok `@RequiredArgsConstructor` where injection and initialization semantics remain equivalent.
 - Generate OpenAPI models in `dto.generated` and endpoint interfaces in `controller.api`, with generated sources under `target`. Keep generated HTTP types out of service dependencies.
@@ -24,4 +24,4 @@ None.
 
 ## Impact
 
-The change affects Java production and test packages, architectural checks, OpenAPI generation, Maven dependencies, and generated sources. The Spring Boot major-version upgrade may require compatibility changes; clients and integrations SHALL see no intentional behavior or public API change.
+The change affects Java production and test packages, architectural checks, OpenAPI generation, Maven dependencies, and generated sources. The Spring Boot major-version upgrade may require compatibility changes. The user authorized correcting the OpenAPI year minimum from 1950 to 1 to match existing catalog behavior; other public API and runtime behavior remains unchanged.

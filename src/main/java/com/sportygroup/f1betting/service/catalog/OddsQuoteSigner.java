@@ -4,60 +4,51 @@ import javax.crypto.Mac;
 import javax.crypto.spec.SecretKeySpec;
 import java.nio.charset.StandardCharsets;
 import java.security.GeneralSecurityException;
-import java.security.MessageDigest;
 import java.time.Instant;
 import java.util.Base64;
 import java.util.UUID;
+import jakarta.validation.constraints.Positive;
+import jakarta.validation.constraints.Min;
+import jakarta.validation.constraints.Max;
+import jakarta.validation.Validator;
+import com.sportygroup.f1betting.utils.validator.QuoteClaimRules;
+import com.sportygroup.f1betting.utils.validator.SecretConfigurationRules;
+import com.sportygroup.f1betting.utils.validator.QuoteTokenVerifier;
 
+/** Issues and verifies HMAC-signed market quotes. */
 public final class OddsQuoteSigner {
+    /** URL-safe encoding for quote payloads and signatures. */
     private static final Base64.Encoder ENCODER = Base64.getUrlEncoder().withoutPadding();
+    /** Validated signing key bytes. */
     private final byte[] key;
+    /** Validation rules applied to decoded quote claims. */
+    private final QuoteClaimRules claimRules;
 
+    /** Creates a signer with standalone claim validation. */
     public OddsQuoteSigner(String secret) {
-        if (secret == null || secret.getBytes(StandardCharsets.UTF_8).length < 32) {
-            throw new IllegalArgumentException("Quote signing secret must contain at least 32 bytes");
-        }
-        key = secret.getBytes(StandardCharsets.UTF_8);
+        this.key = SecretConfigurationRules.quoteSigningKey(secret);
+        this.claimRules = QuoteClaimRules.standalone();
     }
 
+    /** Creates a signer using the supplied Jakarta validator for claim validation. */
+    public OddsQuoteSigner(String secret, Validator validator) {
+        this.key = SecretConfigurationRules.quoteSigningKey(secret);
+        this.claimRules = new QuoteClaimRules(validator);
+    }
+
+    /** Signs the event, driver, odds and expiry into a portable quote token. */
     public String issue(UUID eventDocumentId, int driverNumber, int odds, Instant expiresAt) {
         String payload = eventDocumentId + "|" + driverNumber + "|" + odds + "|" + expiresAt;
         byte[] bytes = payload.getBytes(StandardCharsets.UTF_8);
         return ENCODER.encodeToString(bytes) + "." + ENCODER.encodeToString(sign(bytes));
     }
 
+    /** Verifies the token signature and validates its decoded claims. */
     public Claims verify(String token) {
-        try {
-            if (token == null) {
-                throw new IllegalArgumentException("Invalid odds quote");
-            }
-            String[] components = token.split("\\.", -1);
-            if (components.length != 2) {
-                throw new IllegalArgumentException("Invalid odds quote");
-            }
-            byte[] payload = DECODER.decode(components[0]);
-            byte[] suppliedSignature = DECODER.decode(components[1]);
-            if (!MessageDigest.isEqual(sign(payload), suppliedSignature)) {
-                throw new IllegalArgumentException("Invalid odds quote signature");
-            }
-            String[] claims = new String(payload, StandardCharsets.UTF_8).split("\\|", -1);
-            if (claims.length != 4) {
-                throw new IllegalArgumentException("Invalid odds quote payload");
-            }
-            var result = new Claims(UUID.fromString(claims[0]), Integer.parseInt(claims[1]),
-                    Integer.parseInt(claims[2]), Instant.parse(claims[3]));
-            if (result.driverNumber() <= 0 || result.odds() < 2 || result.odds() > 4
-                    || !result.expiresAt().toString().equals(claims[3])) {
-                throw new IllegalArgumentException("Invalid odds quote claims");
-            }
-            return result;
-        } catch (IllegalArgumentException exception) {
-            throw exception;
-        } catch (RuntimeException exception) {
-            throw new IllegalArgumentException("Invalid odds quote", exception);
-        }
+        return QuoteTokenVerifier.verify(token, this::sign, claimRules);
     }
 
+    /** Computes the HMAC-SHA256 signature of a quote payload. */
     private byte[] sign(byte[] payload) {
         try {
             Mac mac = Mac.getInstance("HmacSHA256");
@@ -68,7 +59,12 @@ public final class OddsQuoteSigner {
         }
     }
 
-    private static final Base64.Decoder DECODER = Base64.getUrlDecoder();
-
-    public record Claims(UUID eventDocumentId, int driverNumber, int odds, Instant expiresAt) {}
+    /**
+     * Event selection, offered odds and expiry authenticated by a quote.
+     * @param eventDocumentId public event identifier
+     * @param driverNumber selected driver number
+     * @param odds offered integer odds
+     * @param expiresAt time at which the quote expires
+     */
+    public record Claims(UUID eventDocumentId, @Positive int driverNumber, @Min(2) @Max(4) int odds, Instant expiresAt) {}
 }

@@ -1,12 +1,14 @@
 package com.sportygroup.f1betting.controller.events;
 
+import com.sportygroup.f1betting.service.outcome.OutcomeServiceImpl;
+import com.sportygroup.f1betting.service.catalog.CatalogDiscoveryImpl;
 import com.sportygroup.f1betting.repository.catalog.JdbcEventCatalog;
 import com.sportygroup.f1betting.repository.outcome.JdbcOutcomeRepository;
 import com.sportygroup.f1betting.service.catalog.CatalogDiscovery;
 import com.sportygroup.f1betting.service.outcome.OutcomeService;
 import com.sportygroup.f1betting.service.provider.F1EventProvider;
-import com.sportygroup.f1betting.service.provider.ProviderFailureException;
-import com.sportygroup.f1betting.service.provider.ProviderRequestBudgetExceededException;
+import com.sportygroup.f1betting.exceptions.provider.ProviderFailureException;
+import com.sportygroup.f1betting.exceptions.provider.ProviderRequestBudgetExceededException;
 import com.sportygroup.f1betting.service.provider.ProviderSession;
 import com.sportygroup.f1betting.controller.outcome.OutcomeCredentialFilter;
 import com.sportygroup.f1betting.controller.outcome.OutcomeCredentialVerifier;
@@ -14,6 +16,7 @@ import org.flywaydb.core.Flyway;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import org.openapitools.jackson.nullable.JsonNullableModule;
 import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
 import org.springframework.jdbc.datasource.DriverManagerDataSource;
 import org.springframework.jdbc.datasource.DataSourceTransactionManager;
@@ -37,14 +40,27 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.header;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
+/** Tests event catalog and outcome HTTP responses with PostgreSQL-backed services. */
 @Testcontainers
 class EventsControllerTest {
+    /** Standalone outcome services whose validator factories require cleanup. */
+    private final java.util.List<OutcomeServiceImpl> closeableOutcomeServices = new java.util.ArrayList<>();
+
+    /** Closes outcome services created for the current test. */
+    @AfterEach
+    void closeOutcomeServices() {
+        closeableOutcomeServices.forEach(OutcomeServiceImpl::close);
+    }
+    /** Trusted credential for authorized fixture outcome requests. */
     private static final String OUTCOME_CREDENTIAL =
             "test-outcome-credential-that-is-at-least-thirty-two-bytes";
+    /** PostgreSQL backing the controller fixture. */
     @Container
     private static final PostgreSQLContainer<?> POSTGRES = new PostgreSQLContainer<>("postgres:17-alpine");
+    /** Data source used to construct catalog and outcome repositories. */
     private DriverManagerDataSource dataSource;
 
+    /** Migrates and clears event data before each test. */
     @BeforeEach
     void migrateDatabase() {
         dataSource = new DriverManagerDataSource(
@@ -54,6 +70,7 @@ class EventsControllerTest {
                 "TRUNCATE outcomes, bets, event_participants, events CASCADE");
     }
 
+    /** Unsupported filters produce the expected validation error envelope. */
     @Test
     void rejectsUnsupportedFilterUsingStrapiValidationEnvelope() throws Exception {
         var mvc = mvc(providerWithSessions(List.of()));
@@ -67,6 +84,7 @@ class EventsControllerTest {
                 .andExpect(jsonPath("$.error.details").isMap());
     }
 
+    /** Catalog responses disable caching. */
     @Test
     void catalogResponseDisablesCaching() throws Exception {
         mvc(providerWithSessions(List.of())).perform(get("/api/events"))
@@ -74,14 +92,17 @@ class EventsControllerTest {
                 .andExpect(header().string("Cache-Control", "no-store"));
     }
 
+    /** Provider failures produce retryable service-unavailable responses. */
     @Test
     void mapsProviderFailureToRetryableDependencyEnvelope() throws Exception {
         var provider = new F1EventProvider() {
+            /** Simulates an unavailable provider when sessions are requested. */
             @Override
             public List<ProviderSession> findSessions() {
                 throw new ProviderFailureException("OpenF1 is unavailable");
             }
 
+            /** Fails if a roster is requested after session discovery fails. */
             @Override
             public List<com.sportygroup.f1betting.service.provider.ProviderParticipant> findParticipants(
                     String providerSessionKey) {
@@ -98,14 +119,17 @@ class EventsControllerTest {
                 .andExpect(jsonPath("$.error.details.retryable").value(true));
     }
 
+    /** Exhausted provider request budgets produce retryable service-unavailable responses. */
     @Test
     void mapsProviderRequestBudgetExhaustionToRetryableDependencyEnvelope() throws Exception {
         var provider = new F1EventProvider() {
+            /** Simulates an exhausted provider request budget. */
             @Override
             public List<ProviderSession> findSessions() {
                 throw new ProviderRequestBudgetExceededException();
             }
 
+            /** Fails if a roster is requested after budget exhaustion. */
             @Override
             public List<com.sportygroup.f1betting.service.provider.ProviderParticipant> findParticipants(
                     String providerSessionKey) {
@@ -122,6 +146,7 @@ class EventsControllerTest {
                 .andExpect(jsonPath("$.error.details.retryable").value(true));
     }
 
+    /** Outcome requests without a trusted credential return unauthorized. */
     @Test
     void rejectsOutcomeRequestsWithoutTrustedCredential() throws Exception {
         mvc(providerWithSessions(List.of()))
@@ -136,6 +161,7 @@ class EventsControllerTest {
                 .andExpect(jsonPath("$.error.name").value("UnauthorizedError"));
     }
 
+    /** An authorized request records an outcome through the generated event API. */
     @Test
     void recordsOutcomeThroughGeneratedEventsInterface() throws Exception {
         var documentId = java.util.UUID.randomUUID();
@@ -166,13 +192,15 @@ class EventsControllerTest {
                 .andExpect(jsonPath("$.meta").isMap());
     }
 
+    /** Builds MVC with the supplied provider and database-backed event services. */
     private MockMvc mvc(F1EventProvider provider) {
-        var discovery = new CatalogDiscovery(provider, "test", new JdbcEventCatalog(dataSource),
+        var discovery = new CatalogDiscoveryImpl(provider, "test", new JdbcEventCatalog(dataSource),
                 Clock.fixed(Instant.parse("2025-01-01T00:00:00Z"), ZoneOffset.UTC), (IntSupplier) () -> 0,
                 "test-secret-that-is-at-least-thirty-two-bytes-long");
-        var outcomeService = new OutcomeService(new JdbcOutcomeRepository(dataSource),
+        var outcomeService = new OutcomeServiceImpl(new JdbcOutcomeRepository(dataSource),
                 Clock.fixed(Instant.parse("2025-01-01T00:00:00Z"), ZoneOffset.UTC),
                 new DataSourceTransactionManager(dataSource));
+        closeableOutcomeServices.add(outcomeService);
         var objectMapper = new ObjectMapper().registerModule(new JsonNullableModule());
         var credentialVerifier = new OutcomeCredentialVerifier(OUTCOME_CREDENTIAL);
         return MockMvcBuilders.standaloneSetup(new EventsController(discovery, outcomeService))
@@ -183,13 +211,16 @@ class EventsControllerTest {
                 .build();
     }
 
+    /** Creates a fixture provider returning the supplied sessions and no participants. */
     private static F1EventProvider providerWithSessions(List<ProviderSession> sessions) {
         return new F1EventProvider() {
+            /** Returns the fixture session list. */
             @Override
             public List<ProviderSession> findSessions() {
                 return sessions;
             }
 
+            /** Returns an empty roster for the fixture session. */
             @Override
             public List<com.sportygroup.f1betting.service.provider.ProviderParticipant> findParticipants(
                     String providerSessionKey) {

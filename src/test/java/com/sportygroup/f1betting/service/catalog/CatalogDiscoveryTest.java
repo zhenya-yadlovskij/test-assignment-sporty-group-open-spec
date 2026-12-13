@@ -1,5 +1,6 @@
 package com.sportygroup.f1betting.service.catalog;
 
+import com.sportygroup.f1betting.repository.catalog.EventCatalog;
 import com.sportygroup.f1betting.service.provider.F1EventProvider;
 import com.sportygroup.f1betting.service.provider.ProviderParticipant;
 import com.sportygroup.f1betting.service.provider.ProviderSession;
@@ -23,14 +24,20 @@ import java.util.concurrent.atomic.AtomicInteger;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNotEquals;
 import static org.junit.jupiter.api.Assertions.assertNull;
+import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.junit.jupiter.api.Assertions.assertSame;
 
+/** Tests catalog discovery, persistence, filtering and quote generation with PostgreSQL. */
 @Testcontainers
 class CatalogDiscoveryTest {
+    /** PostgreSQL backing the catalog fixtures. */
     @Container
     private static final PostgreSQLContainer<?> POSTGRES = new PostgreSQLContainer<>("postgres:17-alpine");
 
+    /** Data source used to construct the catalog repository. */
     private DriverManagerDataSource dataSource;
 
+    /** Migrates and clears catalog data before each test. */
     @BeforeEach
     void migrateDatabase() {
         dataSource = new DriverManagerDataSource(
@@ -40,6 +47,77 @@ class CatalogDiscoveryTest {
                 "TRUNCATE outcomes, bets, event_participants, events CASCADE");
     }
 
+    /** An open market quote verifies against the configured signing secret. */
+    @Test
+    void openMarketQuoteHasAValidSignature() {
+        var provider = new MultiSessionProvider(List.of(
+                session("signed", "Race", 2024, "Belgium", "2024-07-28T15:00:00Z")));
+        CatalogDiscovery discovery = catalog("openf1", provider, () -> 1);
+        var event = discovery.list(CatalogQuery.defaults()).events().getFirst();
+        var token = event.driverMarket().getFirst().quoteToken();
+        var signer = new OddsQuoteSigner("test-secret-that-is-at-least-thirty-two-bytes-long");
+
+        assertEquals(event.documentId(), signer.verify(token).eventDocumentId());
+    }
+
+    /** An odds draw outside the permitted range is rejected. */
+    @Test
+    void rejectsAnInvalidOddsDraw() {
+        var provider = new MultiSessionProvider(List.of(
+                session("invalid-draw", "Race", 2024, "Belgium", "2024-07-28T15:00:00Z")));
+        CatalogDiscovery discovery = catalog("openf1", provider, () -> 3);
+
+        assertThrows(IllegalStateException.class, () -> discovery.list(CatalogQuery.defaults()));
+    }
+
+    /** A roster provider failure propagates after session discovery has persisted. */
+    @Test
+    void propagatesProviderFailureAfterDiscovery() {
+        var failure = new IllegalStateException("provider unavailable");
+        var provider = new MultiSessionProvider(List.of(
+                session("provider-failure", "Race", 2024, "Belgium", "2024-07-28T15:00:00Z"))) {
+            /** Simulates a failure while fetching the roster. */
+            @Override
+            public List<ProviderParticipant> findParticipants(String key) {
+                throw failure;
+            }
+        };
+        CatalogDiscovery discovery = catalog("openf1", provider);
+
+        assertSame(failure, assertThrows(IllegalStateException.class,
+                () -> discovery.list(CatalogQuery.defaults())));
+        assertEquals(1, new org.springframework.jdbc.core.JdbcTemplate(dataSource)
+                .queryForObject("SELECT count(*) FROM events", Integer.class));
+    }
+
+    /** Database failure while persisting discovered sessions propagates. */
+    @Test
+    void propagatesPersistenceFailure() {
+        var jdbc = new org.springframework.jdbc.core.JdbcTemplate(dataSource);
+        jdbc.execute("""
+                CREATE FUNCTION reject_catalog_event() RETURNS trigger AS $$
+                BEGIN
+                    RAISE EXCEPTION 'injected catalog failure';
+                END;
+                $$ LANGUAGE plpgsql
+                """);
+        jdbc.execute("""
+                CREATE TRIGGER reject_catalog_event_trigger BEFORE INSERT ON events
+                FOR EACH ROW EXECUTE FUNCTION reject_catalog_event()
+                """);
+        try {
+            var provider = new MultiSessionProvider(List.of(
+                    session("db-failure", "Race", 2024, "Belgium", "2024-07-28T15:00:00Z")));
+            CatalogDiscovery discovery = catalog("openf1", provider);
+            assertThrows(org.springframework.dao.DataAccessException.class,
+                    () -> discovery.list(CatalogQuery.defaults()));
+        } finally {
+            jdbc.execute("DROP TRIGGER reject_catalog_event_trigger ON events");
+            jdbc.execute("DROP FUNCTION reject_catalog_event()");
+        }
+    }
+
+    /** Provider namespaces separate keys while repeated listings preserve public IDs. */
     @Test
     void providerKeysRemainDistinctAndServiceIdsRemainStableAcrossListings() {
         var north = new CountingProvider(
@@ -61,6 +139,7 @@ class CatalogDiscoveryTest {
         assertEquals(1, north.rosterCalls.get());
     }
 
+    /** Combined filters compare complete values case-insensitively. */
     @Test
     void combinedFiltersMatchCompleteValuesWithoutCaseSensitivity() {
         var provider = new MultiSessionProvider(List.of(
@@ -75,6 +154,7 @@ class CatalogDiscoveryTest {
         assertEquals("one", provider.lastSessionKeyInRoster);
     }
 
+    /** Roster fetches are limited to events on the selected page. */
     @Test
     void rosterIsFetchedOnlyForEventsOnTheSelectedPage() {
         var sessions = java.util.stream.IntStream.range(1, 4)
@@ -90,10 +170,12 @@ class CatalogDiscoveryTest {
         assertEquals("page-2", provider.lastSessionKeyInRoster);
     }
 
+    /** A confirmed empty roster makes the market unavailable. */
     @Test
     void confirmedEmptyRosterMarksTheMarketUnavailable() {
         var provider = new MultiSessionProvider(List.of(
                 session("empty", "Race", 2024, "Belgium", "2024-07-28T15:00:00Z"))) {
+            /** Records a roster request and returns no participants. */
             @Override
             public List<ProviderParticipant> findParticipants(String providerSessionKey) {
                 rosterCalls.incrementAndGet();
@@ -108,6 +190,7 @@ class CatalogDiscoveryTest {
         assertEquals(List.of(), event.driverMarket());
     }
 
+    /** Open markets expose bounded odds and an expiring event-bound quote. */
     @Test
     void openMarketHasUniformAllowedOddsAndAnExpiringBoundQuote() {
         var provider = new MultiSessionProvider(List.of(
@@ -125,12 +208,13 @@ class CatalogDiscoveryTest {
         assertEquals(event.documentId() + "|1|3|2025-01-01T00:15:00Z", quotePayload);
     }
 
+    /** The signed expiry exactly matches the returned nanosecond-precision instant. */
     @Test
     void quoteExpiryClaimExactlyMatchesReturnedExpiryAtNanosecondPrecision() {
         var provider = new MultiSessionProvider(List.of(
                 session("precise-expiry", "Race", 2024, "Belgium", "2024-07-28T15:00:00Z")));
         var now = Instant.parse("2025-01-01T00:00:00.123456789Z");
-        var discovery = new CatalogDiscovery(provider, "openf1", new JdbcEventCatalog(dataSource),
+        var discovery = new CatalogDiscoveryImpl(provider, "openf1", new JdbcEventCatalog(dataSource),
                 Clock.fixed(now, ZoneOffset.UTC), () -> 0,
                 "test-secret-that-is-at-least-thirty-two-bytes-long");
         var entry = discovery.list(CatalogQuery.defaults()).events().getFirst().driverMarket().getFirst();
@@ -142,10 +226,12 @@ class CatalogDiscoveryTest {
         assertEquals(entry.expiresAt().toString(), signedExpiry);
     }
 
+    /** Repeated listings draw fresh odds for each driver. */
     @Test
     void eachListingDrawsFreshOddsForEveryDriverIncludingClosedMarkets() {
         var provider = new MultiSessionProvider(List.of(
                 session("fresh", "Race", 2024, "Belgium", "2024-07-28T15:00:00Z"))) {
+            /** Records a roster request and returns two fixture drivers. */
             @Override
             public List<ProviderParticipant> findParticipants(String providerSessionKey) {
                 rosterCalls.incrementAndGet();
@@ -163,6 +249,7 @@ class CatalogDiscoveryTest {
         assertNotEquals(first.driverMarket().getFirst().quoteToken(), second.driverMarket().getFirst().quoteToken());
     }
 
+    /** A settled market still has odds but no quote or expiry. */
     @Test
     void settledMarketStillDrawsOddsButHasNoQuote() {
         var provider = new MultiSessionProvider(List.of(
@@ -186,6 +273,7 @@ class CatalogDiscoveryTest {
         assertNull(settled.driverMarket().getFirst().expiresAt());
     }
 
+    /** The generated event API exposes the expected catalog envelope and market data. */
     @Test
     void generatedEventsApiReturnsStrapiEnvelopeAndStableDocumentId() {
         var provider = new MultiSessionProvider(List.of(
@@ -203,6 +291,7 @@ class CatalogDiscoveryTest {
                 response.getData().getFirst().getDriverMarket().getFirst().getQuote().getExpiresAt().toInstant());
     }
 
+    /** A finished historical event remains open until an outcome is recorded. */
     @Test
     void finishedHistoricalEventWithoutOutcomeRemainsOpen() {
         var provider = new MultiSessionProvider(List.of(
@@ -213,6 +302,7 @@ class CatalogDiscoveryTest {
         assertEquals(BettingState.OPEN, event.bettingState());
     }
 
+    /** A newly reported cancellation removes a previously visible event. */
     @Test
     void newlyReportedCancellationRemovesPreviouslyDiscoveredEvent() {
         var mutableSessions = new java.util.ArrayList<>(List.of(
@@ -226,35 +316,40 @@ class CatalogDiscoveryTest {
         assertEquals(0, discovery.list(CatalogQuery.defaults()).total());
     }
 
+    /** Builds discovery with a deterministic zero odds draw. */
     private CatalogDiscovery catalog(String namespace, F1EventProvider provider) {
         return catalog(namespace, provider, () -> 0);
     }
 
+    /** Builds discovery with the fixture database, fixed time and supplied odds draws. */
     private CatalogDiscovery catalog(String namespace, F1EventProvider provider, IntSupplier draws) {
-        return new CatalogDiscovery(provider, namespace, new JdbcEventCatalog(dataSource),
+        return new CatalogDiscoveryImpl(provider, namespace, new JdbcEventCatalog(dataSource),
                 Clock.fixed(Instant.parse("2025-01-01T00:00:00Z"), ZoneOffset.UTC), draws,
                 "test-secret-that-is-at-least-thirty-two-bytes-long");
     }
 
+    /** Constructs an uncancelled provider session for catalog fixtures. */
     private static ProviderSession session(
             String key, String type, int year, String country, String end) {
         return new ProviderSession(key, type, type, year, country,
                 Instant.parse("2024-07-28T14:00:00Z"), Instant.parse(end), false);
     }
 
+    /** Single-session provider that counts roster requests. */
+    @lombok.RequiredArgsConstructor(access = lombok.AccessLevel.PRIVATE)
     private static final class CountingProvider implements F1EventProvider {
+        /** Session returned by discovery. */
         private final ProviderSession session;
+        /** Number of roster fetches. */
         final AtomicInteger rosterCalls = new AtomicInteger();
 
-        private CountingProvider(ProviderSession session) {
-            this.session = session;
-        }
-
+        /** Returns the fixture session. */
         @Override
         public List<ProviderSession> findSessions() {
             return List.of(session);
         }
 
+        /** Counts the request and returns a single fixture driver. */
         @Override
         public List<ProviderParticipant> findParticipants(String providerSessionKey) {
             rosterCalls.incrementAndGet();
@@ -262,20 +357,23 @@ class CatalogDiscoveryTest {
         }
     }
 
+    /** Multi-session provider that records roster requests. */
+    @lombok.RequiredArgsConstructor(access = lombok.AccessLevel.PRIVATE)
     private static class MultiSessionProvider implements F1EventProvider {
+        /** Sessions returned by discovery. */
         private final List<ProviderSession> sessions;
+        /** Number of roster fetches. */
         final AtomicInteger rosterCalls = new AtomicInteger();
+        /** Session key used in the latest roster request. */
         private String lastSessionKeyInRoster;
 
-        private MultiSessionProvider(List<ProviderSession> sessions) {
-            this.sessions = sessions;
-        }
-
+        /** Returns the fixture sessions. */
         @Override
         public List<ProviderSession> findSessions() {
             return sessions;
         }
 
+        /** Records the session key and returns a single fixture driver. */
         @Override
         public List<ProviderParticipant> findParticipants(String providerSessionKey) {
             rosterCalls.incrementAndGet();

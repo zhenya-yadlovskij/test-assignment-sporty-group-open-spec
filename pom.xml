@@ -7,7 +7,7 @@
   <parent>
     <groupId>org.springframework.boot</groupId>
     <artifactId>spring-boot-starter-parent</artifactId>
-    <version>3.5.8</version>
+    <version>4.2.0</version>
     <relativePath/>
   </parent>
 
@@ -20,7 +20,7 @@
   <properties>
     <java.version>25</java.version>
     <maven.compiler.release>25</maven.compiler.release>
-    <openapi-generator.version>7.12.0</openapi-generator.version>
+    <openapi-generator.version>7.28.0</openapi-generator.version>
   </properties>
 
   <dependencies>
@@ -37,8 +37,8 @@
       <artifactId>spring-boot-starter-jdbc</artifactId>
     </dependency>
     <dependency>
-      <groupId>org.flywaydb</groupId>
-      <artifactId>flyway-core</artifactId>
+      <groupId>org.springframework.boot</groupId>
+      <artifactId>spring-boot-starter-flyway</artifactId>
     </dependency>
     <dependency>
       <groupId>org.flywaydb</groupId>
@@ -59,6 +59,14 @@
       <version>0.2.6</version>
     </dependency>
     <dependency>
+      <groupId>org.springframework.boot</groupId>
+      <artifactId>spring-boot-jackson2</artifactId>
+    </dependency>
+    <dependency>
+      <groupId>com.fasterxml.jackson.datatype</groupId>
+      <artifactId>jackson-datatype-jsr310</artifactId>
+    </dependency>
+    <dependency>
       <groupId>org.projectlombok</groupId>
       <artifactId>lombok</artifactId>
       <optional>true</optional>
@@ -70,14 +78,12 @@
     </dependency>
     <dependency>
       <groupId>org.testcontainers</groupId>
-      <artifactId>junit-jupiter</artifactId>
-      <version>1.21.3</version>
+      <artifactId>testcontainers-junit-jupiter</artifactId>
       <scope>test</scope>
     </dependency>
     <dependency>
       <groupId>org.testcontainers</groupId>
-      <artifactId>postgresql</artifactId>
-      <version>1.21.3</version>
+      <artifactId>testcontainers-postgresql</artifactId>
       <scope>test</scope>
     </dependency>
   </dependencies>
@@ -98,15 +104,16 @@
             <configuration>
               <inputSpec>${project.basedir}/openapi/openapi.yaml</inputSpec>
               <generatorName>spring</generatorName>
+              <templateDirectory>${project.basedir}/openapi/templates</templateDirectory>
               <output>${project.build.directory}/generated-sources/openapi</output>
-              <apiPackage>com.sportygroup.f1betting.http.generated.api</apiPackage>
-              <modelPackage>com.sportygroup.f1betting.http.generated.model</modelPackage>
+              <apiPackage>com.sportygroup.f1betting.controller.api</apiPackage>
+              <modelPackage>com.sportygroup.f1betting.dto.generated</modelPackage>
               <generateApiTests>false</generateApiTests>
               <generateModelTests>false</generateModelTests>
               <generateSupportingFiles>false</generateSupportingFiles>
               <configOptions>
                 <interfaceOnly>true</interfaceOnly>
-                <useSpringBoot3>true</useSpringBoot3>
+                <useSpringBoot4>true</useSpringBoot4>
                 <useTags>true</useTags>
                 <requestMappingMode>api_interface</requestMappingMode>
                 <skipDefaultInterface>true</skipDefaultInterface>

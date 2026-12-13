@@ -1,8 +1,8 @@
 package com.sportygroup.f1betting.provider.openf1;
 
 import com.sportygroup.f1betting.service.provider.F1EventProvider;
-import com.sportygroup.f1betting.service.provider.ProviderFailureException;
-import com.sportygroup.f1betting.service.provider.ProviderRequestBudgetExceededException;
+import com.sportygroup.f1betting.exceptions.provider.ProviderFailureException;
+import com.sportygroup.f1betting.exceptions.provider.ProviderRequestBudgetExceededException;
 import com.sportygroup.f1betting.service.provider.ProviderSettings;
 import com.sun.net.httpserver.HttpServer;
 import org.junit.jupiter.api.AfterEach;
@@ -19,9 +19,12 @@ import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
+/** Exercises OpenF1 response mapping, request limits and failures over local HTTP. */
 class OpenF1ProviderTest {
+    /** Local upstream server owned by the current test. */
     private HttpServer server;
 
+    /** Stops the upstream fixture after each test. */
     @AfterEach
     void stopServer() {
         if (server != null) {
@@ -29,6 +32,7 @@ class OpenF1ProviderTest {
         }
     }
 
+    /** Session and driver JSON fields map to normalized provider values. */
     @Test
     void mapsSessionAndParticipantFields() throws Exception {
         server = serverWithFixtures();
@@ -55,6 +59,7 @@ class OpenF1ProviderTest {
         assertEquals("Lewis Hamilton", drivers.get(1).fullName());
     }
 
+    /** A successful empty driver response is returned as an empty roster. */
     @Test
     void successfulEmptyRosterIsNotAnUpstreamFailure() throws Exception {
         server = serverFor("/drivers", 200, "[]");
@@ -65,6 +70,7 @@ class OpenF1ProviderTest {
         assertEquals(0, drivers.size());
     }
 
+    /** An upstream HTTP error becomes a provider failure. */
     @Test
     void upstreamFailureIsReportedAsProviderFailure() throws Exception {
         server = serverFor("/sessions", 503, "{\"detail\":\"unavailable\"}");
@@ -73,6 +79,7 @@ class OpenF1ProviderTest {
         assertThrows(ProviderFailureException.class, provider::findSessions);
     }
 
+    /** Requests beyond the configured window budget are rejected. */
     @Test
     void requestBudgetRejectsRequestsAboveConfiguredLimit() throws Exception {
         server = serverWithFixtures();
@@ -82,6 +89,7 @@ class OpenF1ProviderTest {
         assertThrows(ProviderRequestBudgetExceededException.class, provider::findSessions);
     }
 
+    /** A slow upstream response exceeding the configured timeout fails. */
     @Test
     void configuredTimeoutAppliesToUpstreamRequests() throws Exception {
         server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
@@ -99,16 +107,19 @@ class OpenF1ProviderTest {
         assertThrows(ProviderFailureException.class, provider::findSessions);
     }
 
+    /** Creates a provider targeting the local server with the supplied limits. */
     private F1EventProvider provider(ProviderSettings settings) {
         return new OpenF1EventProvider(new ProviderSettings(
                 URI.create("http://127.0.0.1:" + server.getAddress().getPort()),
                 settings.maxRequests(), settings.requestWindow(), settings.timeout()));
     }
 
+    /** Builds provider limits to be reused with the local server address. */
     private ProviderSettings settings(int budget, Duration window, Duration timeout) {
         return new ProviderSettings(URI.create("http://127.0.0.1:1"), budget, window, timeout);
     }
 
+    /** Starts a server exposing the session and driver JSON fixtures. */
     private HttpServer serverWithFixtures() throws IOException {
         var sessions = fixture("/openf1/sessions.json");
         var drivers = fixture("/openf1/drivers.json");
@@ -123,6 +134,7 @@ class OpenF1ProviderTest {
         return server;
     }
 
+    /** Starts a server returning a fixed response for one path. */
     private HttpServer serverFor(String path, int status, String body) throws IOException {
         server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
         server.createContext(path, exchange -> respond(exchange, status, body));
@@ -130,6 +142,7 @@ class OpenF1ProviderTest {
         return server;
     }
 
+    /** Loads a UTF-8 test resource or reports a missing fixture. */
     private static String fixture(String path) throws IOException {
         try (var stream = OpenF1ProviderTest.class.getResourceAsStream(path)) {
             if (stream == null) {
@@ -139,6 +152,7 @@ class OpenF1ProviderTest {
         }
     }
 
+    /** Writes a JSON response with the supplied status and body. */
     private static void respond(com.sun.net.httpserver.HttpExchange exchange, int status, String body)
             throws IOException {
         var bytes = body.getBytes(StandardCharsets.UTF_8);

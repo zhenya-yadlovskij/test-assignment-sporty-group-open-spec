@@ -1,15 +1,21 @@
 package com.sportygroup.f1betting.service.outcome;
 
+import com.sportygroup.f1betting.exceptions.outcome.OutcomeConflictException;
+
+import com.sportygroup.f1betting.service.bet.BetPlacementServiceImpl;
+import com.sportygroup.f1betting.repository.outcome.OutcomeRepository;
 import com.sportygroup.f1betting.repository.bet.JdbcBetPlacementRepository;
 import com.sportygroup.f1betting.repository.outcome.JdbcOutcomeRepository;
-import com.sportygroup.f1betting.service.bet.BetPlacementConflictException;
+import com.sportygroup.f1betting.exceptions.bet.BetPlacementConflictException;
 import com.sportygroup.f1betting.service.bet.BetPlacementRequest;
 import com.sportygroup.f1betting.service.bet.BetPlacementService;
-import com.sportygroup.f1betting.service.bet.BetPlacementValidator;
+import com.sportygroup.f1betting.utils.validator.BetPlacementValidator;
+import com.sportygroup.f1betting.utils.validator.TestValidatorFactory;
 import com.sportygroup.f1betting.service.catalog.OddsQuoteSigner;
 import org.flywaydb.core.Flyway;
 import org.springframework.dao.DataAccessException;
 import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.jdbc.datasource.DataSourceTransactionManager;
@@ -17,6 +23,12 @@ import org.springframework.jdbc.datasource.DriverManagerDataSource;
 import org.testcontainers.containers.PostgreSQLContainer;
 import org.testcontainers.junit.jupiter.Container;
 import org.testcontainers.junit.jupiter.Testcontainers;
+import org.springframework.context.annotation.AnnotationConfigApplicationContext;
+import org.springframework.validation.beanvalidation.LocalValidatorFactoryBean;
+import jakarta.validation.Validator;
+import jakarta.validation.ConstraintViolation;
+import jakarta.validation.executable.ExecutableValidator;
+import java.util.Set;
 
 import java.time.Clock;
 import java.time.Instant;
@@ -29,23 +41,51 @@ import java.util.concurrent.atomic.AtomicReference;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNull;
+import static org.junit.jupiter.api.Assertions.assertNotNull;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.when;
+import static org.mockito.ArgumentMatchers.any;
 
+/** Tests outcome validation, transactional settlement and concurrent retries with PostgreSQL. */
 @Testcontainers
 class OutcomeServiceTest {
+    /** Public identifier of the settlement fixture event. */
     private static final UUID EVENT_DOCUMENT_ID = UUID.fromString("5710cc77-f3a6-44be-b6b2-0ae9ae4a8d75");
+    /** Fixed time used for event and quote checks. */
     private static final Instant NOW = Instant.parse("2025-01-01T00:00:00Z");
+    /** Seeded user whose bets and balance are inspected. */
     private static final UUID USER_ID = UUID.fromString("00000000-0000-4000-8000-000000000001");
+    /** Test signing secret for placement quotes. */
     private static final String SECRET = "test-secret-that-is-at-least-thirty-two-bytes-long";
 
+    /** PostgreSQL backing the settlement tests. */
     @Container
     private static final PostgreSQLContainer<?> POSTGRES = new PostgreSQLContainer<>("postgres:17-alpine");
 
+    /** JDBC access for fixture setup and settlement assertions. */
     private JdbcTemplate jdbc;
+    /** Outcome service under test. */
     private OutcomeService service;
+    /** Placement service used to create pending bets. */
     private BetPlacementService placementService;
+    /** Signs quotes for fixture placements. */
     private OddsQuoteSigner signer;
+    /** Repository used by outcome validation and settlement. */
+    private OutcomeRepository outcomeRepository;
+    /** Transaction manager used by the fixture services. */
+    private DataSourceTransactionManager transactionManager;
 
+    /** Releases a directly constructed outcome service's validator factory. */
+    @AfterEach
+    void closeDirectService() {
+        if (service instanceof OutcomeServiceImpl implementation) {
+            implementation.close();
+        }
+    }
+
+    /** Migrates and populates the database and creates fixture services. */
     @BeforeEach
     void setUp() {
         var dataSource = new DriverManagerDataSource(
@@ -67,15 +107,81 @@ class OutcomeServiceTest {
                 INSERT INTO event_participants (event_id, driver_number, full_name)
                 SELECT id, 44, 'Other Driver' FROM events WHERE document_id = ?
                 """, EVENT_DOCUMENT_ID);
-        service = new OutcomeService(new JdbcOutcomeRepository(dataSource),
-                Clock.fixed(NOW, ZoneOffset.UTC), new DataSourceTransactionManager(dataSource));
+        outcomeRepository = new JdbcOutcomeRepository(dataSource);
+        transactionManager = new DataSourceTransactionManager(dataSource);
+        service = new OutcomeServiceImpl(outcomeRepository, Clock.fixed(NOW, ZoneOffset.UTC), transactionManager);
         signer = new OddsQuoteSigner(SECRET);
         var placementRepository = new JdbcBetPlacementRepository(dataSource);
-        placementService = new BetPlacementService(placementRepository,
-                new BetPlacementValidator(placementRepository, Clock.fixed(NOW, ZoneOffset.UTC), SECRET),
+        placementService = new BetPlacementServiceImpl(placementRepository,
+                new BetPlacementValidator(placementRepository, Clock.fixed(NOW, ZoneOffset.UTC), SECRET,
+                        TestValidatorFactory.forRepository(placementRepository)),
                 new DataSourceTransactionManager(dataSource));
     }
 
+    /** The repository-backed participant constraint rejects an unregistered winner. */
+    @Test
+    void outcomeParticipantConstraintRejectsUnregisteredDriverInDatabase() throws Exception {
+        try (var context = new AnnotationConfigApplicationContext()) {
+            context.registerBean(OutcomeRepository.class, () -> outcomeRepository);
+            context.registerBean(LocalValidatorFactoryBean.class);
+            context.refresh();
+            Class<?> type;
+            try {
+                type = Class.forName("com.sportygroup.f1betting.utils.validator.OutcomeParticipant");
+            } catch (ClassNotFoundException missing) {
+                type = null;
+            }
+            assertNotNull(type, "outcome participant must carry a Jakarta constraint");
+            var eventId = jdbc.queryForObject("SELECT id FROM events WHERE document_id = ?", UUID.class, EVENT_DOCUMENT_ID);
+            var participant = type.getConstructor(UUID.class, int.class).newInstance(eventId, 99);
+            assertFalse(context.getBean(Validator.class).validate(participant).isEmpty());
+        }
+    }
+
+    /** Spring-managed validation rejects invalid outcome parameters before a transaction. */
+    @Test
+    @SuppressWarnings({"unchecked", "rawtypes"})
+    void springManagedOutcomeServiceUsesProviderDecisionBeforeTransaction() {
+        try (var context = new AnnotationConfigApplicationContext()) {
+            Validator provider = mock(Validator.class);
+            ExecutableValidator executable = mock(ExecutableValidator.class);
+            ConstraintViolation<OutcomeService> violation = mock(ConstraintViolation.class);
+            when(provider.forExecutables()).thenReturn(executable);
+            when(executable.validateParameters(any(OutcomeService.class), any(), any(Object[].class)))
+                    .thenReturn((Set) Set.of(violation));
+            context.registerBean(Validator.class, () -> provider);
+            context.registerBean(OutcomeRepository.class, () -> outcomeRepository);
+            context.registerBean(Clock.class, () -> Clock.fixed(NOW, ZoneOffset.UTC));
+            context.registerBean(org.springframework.transaction.PlatformTransactionManager.class, () -> transactionManager);
+            context.registerBean(OutcomeServiceImpl.class);
+            context.refresh();
+
+            var error = assertThrows(IllegalArgumentException.class,
+                    () -> context.getBean(OutcomeService.class).record(EVENT_DOCUMENT_ID, 1));
+            assertEquals("Invalid outcome request", error.getMessage());
+        }
+    }
+
+    /** A null event ID is rejected. */
+    @Test
+    void rejectsNullEventId() {
+        assertThrows(IllegalArgumentException.class, () -> service.record(null, 1));
+    }
+
+    /** A nonpositive winning driver is rejected. */
+    @Test
+    void rejectsNonpositiveWinner() {
+        assertThrows(IllegalArgumentException.class, () -> service.record(EVENT_DOCUMENT_ID, 0));
+    }
+
+    /** An unknown event cannot be settled. */
+    @Test
+    void rejectsUnknownEvent() {
+        assertThrows(com.sportygroup.f1betting.exceptions.bet.BetResourceNotFoundException.class,
+                () -> service.record(UUID.randomUUID(), 1));
+    }
+
+    /** Placement racing settlement is either included in settlement or rejected. */
     @Test
     void placementRacingSettlementIsEitherIncludedOrRejected() throws Exception {
         var start = new CountDownLatch(1);
@@ -113,6 +219,7 @@ class OutcomeServiceTest {
         }
     }
 
+    /** Concurrent identical outcome requests credit winning bets only once. */
     @Test
     void concurrentReplayCreditsWinningBetsOnlyOnce() throws Exception {
         jdbc.update("UPDATE user_balances SET balance_cents = 9_000 WHERE user_id = ?", USER_ID);
@@ -136,6 +243,7 @@ class OutcomeServiceTest {
         assertEquals(1, jdbc.queryForObject("SELECT count(*) FROM bets WHERE status = 'won'", Integer.class));
     }
 
+    /** A credit failure rolls back settlement so a subsequent retry can succeed. */
     @Test
     void creditFailureRollsBackSettlementAndAllowsRetry() {
         jdbc.update("UPDATE user_balances SET balance_cents = 9_000 WHERE user_id = ?", USER_ID);
@@ -178,11 +286,13 @@ class OutcomeServiceTest {
                 "SELECT balance_cents FROM user_balances WHERE user_id = ?", Long.class, USER_ID));
     }
 
+    /** Waits for the concurrency barrier before recording the fixture outcome. */
     private OutcomeResult recordAfter(CountDownLatch start) {
         await(start);
         return service.record(EVENT_DOCUMENT_ID, 1);
     }
 
+    /** Waits for a concurrency barrier and preserves interruption status. */
     private static void await(CountDownLatch start) {
         try {
             if (!start.await(5, TimeUnit.SECONDS)) {
@@ -194,6 +304,7 @@ class OutcomeServiceTest {
         }
     }
 
+    /** A finished event without bets can be recorded with zero settlement totals. */
     @Test
     void recordsOutcomeForFinishedEventWithoutBets() {
         var result = service.record(EVENT_DOCUMENT_ID, 1);
@@ -206,6 +317,7 @@ class OutcomeServiceTest {
         assertEquals(1, jdbc.queryForObject("SELECT count(*) FROM outcomes", Integer.class));
     }
 
+    /** An identical outcome retry returns the original settlement summary. */
     @Test
     void identicalOutcomeRetryReturnsOriginalSummary() {
         var first = service.record(EVENT_DOCUMENT_ID, 1);
@@ -216,6 +328,7 @@ class OutcomeServiceTest {
         assertEquals(1, jdbc.queryForObject("SELECT count(*) FROM outcomes", Integer.class));
     }
 
+    /** A conflicting retry leaves the original winner unchanged. */
     @Test
     void conflictingOutcomeDoesNotReplaceTheRecordedWinner() {
         service.record(EVENT_DOCUMENT_ID, 1);
@@ -225,6 +338,7 @@ class OutcomeServiceTest {
                 "SELECT winning_driver_number FROM outcomes", Integer.class));
     }
 
+    /** An event that has not finished cannot be settled. */
     @Test
     void rejectsOutcomeForAnUnfinishedEvent() {
         jdbc.update("UPDATE events SET ends_at = ? WHERE document_id = ?",
@@ -234,6 +348,7 @@ class OutcomeServiceTest {
         assertEquals(0, jdbc.queryForObject("SELECT count(*) FROM outcomes", Integer.class));
     }
 
+    /** A cancelled event cannot be settled. */
     @Test
     void rejectsCancelledEvent() {
         jdbc.update("UPDATE events SET cancelled = TRUE WHERE document_id = ?", EVENT_DOCUMENT_ID);
@@ -242,13 +357,15 @@ class OutcomeServiceTest {
         assertEquals(0, jdbc.queryForObject("SELECT count(*) FROM outcomes", Integer.class));
     }
 
+    /** The winning driver must be in the event roster. */
     @Test
     void rejectsWinnerOutsideTheEventRoster() {
-        assertThrows(com.sportygroup.f1betting.service.bet.BetResourceNotFoundException.class,
+        assertThrows(com.sportygroup.f1betting.exceptions.bet.BetResourceNotFoundException.class,
                 () -> service.record(EVENT_DOCUMENT_ID, 7));
         assertEquals(0, jdbc.queryForObject("SELECT count(*) FROM outcomes", Integer.class));
     }
 
+    /** Settlement pays winners at accepted odds and marks losers without another debit. */
     @Test
     void paysWinningBetAtAcceptedOddsAndMarksLosingBetWithoutAdditionalDebit() {
         jdbc.update("UPDATE user_balances SET balance_cents = 8750 "
@@ -289,6 +406,7 @@ class OutcomeServiceTest {
                 "SELECT count(*) FROM bets WHERE status = 'lost'", Integer.class));
     }
 
+    /** Multiple wins credit one user without settling bets on unrelated events. */
     @Test
     void creditsMultipleWinningBetsToOneUserWithoutSettlingUnrelatedEvents() {
         var otherEventDocumentId = UUID.randomUUID();
