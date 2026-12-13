@@ -113,6 +113,21 @@ migration provisions these demo users with EUR 100.00 each, using
 | `00000000-0000-4000-8000-000000000001` | EUR 100.00 |
 | `00000000-0000-4000-8000-000000000002` | EUR 100.00 |
 
+### Lombok and IDE setup
+
+The Maven build targets Java 25 and configures Lombok 1.18.42 as an explicit
+annotation processor. No separate Maven flag is needed; use the normal Maven
+build (for example, `mvn clean test`) to generate Lombok code. Because the
+compiler plugin explicitly lists annotation processors, add any future
+processor to its `annotationProcessorPaths` as well.
+
+For IDE compilation and editor support, import the project as a Maven project
+and enable annotation processing. In IntelliJ IDEA, enable **Annotation
+processing** under **Settings → Build, Execution, Deployment → Compiler →
+Annotation Processors** and install the Lombok plugin if needed. Other IDEs
+should use their Lombok integration and honor the Maven processor
+configuration.
+
 Configure two separate secrets before starting the application. Each must
 contain at least 32 bytes; generate secure values and supply them using your
 local secret manager or shell environment. Never commit real values:
