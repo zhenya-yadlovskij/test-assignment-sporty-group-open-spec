@@ -1,5 +1,24 @@
 # F1 betting service
 
+## Assumptions
+
+- Not a single line was written by me.
+- Only the local environment is in scope.
+- No observability was added.
+- No security or reliability design patterns were applied.
+- No automatic documentation tool was added.
+- No specific harness, rules, or guardrails were added to this repository.
+- It was built only using spec-driven development and reviewed by me.
+
+## Prompt for an agent to run the app
+
+```text
+Run this application locally using the Docker Compose instructions in README.md.
+Build and start the services, check readiness and the event catalog, and report
+the results. Preserve existing database volumes and credentials; do not delete
+or reset data. Ask before placing bets or recording outcomes in an existing database.
+```
+
 Browse historical Formula 1 events, place gift-credit bets on drivers, and record trusted outcomes to settle those bets.
 
 The service requires `F1_QUOTES_SIGNING_SECRET` to be set to a secret of at
