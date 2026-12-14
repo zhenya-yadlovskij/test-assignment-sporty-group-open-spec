@@ -192,6 +192,40 @@ BASE=http://127.0.0.1:18080  # Compose; use http://localhost:8080 for Maven
 curl -sS "$BASE/api/events"
 ```
 
+### Filter and paginate events
+
+Filters are optional and can be combined. Session type and country are
+case-insensitive exact matches. `--data-urlencode` encodes the bracketed query
+parameter names for `curl`.
+
+```bash
+# Races from 2023
+curl -sS -G "$BASE/api/events" \
+  --data-urlencode 'filters[sessionType][$eqi]=Race' \
+  --data-urlencode 'filters[year][$eq]=2023'
+
+# Belgian races from 2023, two events per page
+curl -sS -G "$BASE/api/events" \
+  --data-urlencode 'filters[sessionType][$eqi]=race' \
+  --data-urlencode 'filters[year][$eq]=2023' \
+  --data-urlencode 'filters[country][$eqi]=belgium' \
+  --data-urlencode 'pagination[page]=1' \
+  --data-urlencode 'pagination[pageSize]=2'
+
+# Request the next page
+curl -sS -G "$BASE/api/events" \
+  --data-urlencode 'filters[year][$eq]=2023' \
+  --data-urlencode 'pagination[page]=2' \
+  --data-urlencode 'pagination[pageSize]=2'
+```
+
+The response's `meta.pagination` reports the page, page size, page count, and
+total number of matching events. The last request pages through all 2023
+events, not just Belgian races; include the other filters to continue that
+filtered listing.
+
+### Place and settle a bet
+
 The `data` array contains historical events and their `driverMarket` entries.
 Select a finished, non-cancelled event whose `bettingState` is `OPEN` and a
 driver with a `quote`; closed events have no usable quotes and unavailable
@@ -244,6 +278,22 @@ HTTP `200` reports the event, winner, won and lost bet counts, and
 odds; a losing bet pays nothing and incurs no further debit. Repeating the
 same outcome returns the original result without paying twice; a different
 winner is rejected. Settlement closes the event to further bets.
+
+### Try rejected requests
+
+These requests demonstrate validation without creating bets or outcomes:
+
+```bash
+# Unsupported catalog filter: HTTP 400
+curl -i -G "$BASE/api/events" \
+  --data-urlencode 'filters[country][$contains]=Belg'
+
+# Outcome without the trusted credential: HTTP 401
+# EVENT_ID must contain a catalog documentId.
+curl -i -X PUT "$BASE/api/events/$EVENT_ID/outcome" \
+  -H 'Content-Type: application/json' \
+  --data '{"data":{"winningDriverNumber":1}}'
+```
 
 The catalog depends on OpenF1 data: a healthy service can still return HTTP
 `503` if the provider is unavailable. Retry when provider data is available;
